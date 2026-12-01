@@ -1,7 +1,16 @@
 param(
     [switch]$Configure,
     [switch]$Sync,
-    [string]$GitHubUrl = "https://github.com/timberdayz/timber_dayz.git",
+    # NOTE: the default MUST be the SSH-443 form.
+    # The HTTPS endpoint of github.com is unreachable -- and flaky, not hard
+    # down -- from this network, so an HTTPS default makes `-Sync` /
+    # `-Configure` succeed once and fail the next time.
+    # Measured 2026-12-01 (v7.42.0 release): the very same `-Sync` command
+    # first succeeded and then failed with
+    # "GitHub push failed; CNB was not changed."
+    # The unreachable address is kept here for the record only:
+    # https://github.com/timberdayz/timber_dayz.git
+    [string]$GitHubUrl = "ssh://git@ssh.github.com:443/timberdayz/timber_dayz.git",
     [string]$CnbUrl = "https://cnb.cool/timberdayz/xihong_erp"
 )
 

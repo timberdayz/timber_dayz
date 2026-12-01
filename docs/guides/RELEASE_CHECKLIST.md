@@ -5,7 +5,7 @@
 - Production release is triggered by `git push origin vX.Y.Z`
 - Deployment truth comes from the release tag, not `origin/main`
 - Push `main` to `origin` only when you intentionally want GitHub branch history to match local history
-- Local `origin` has two push URLs: GitHub **over SSH-443** and CNB Git over HTTPS. `main` keeps the existing GitHub `origin/main` upstream so normal Cursor/VS Code pull behavior remains unchanged. This is the **permanent** state since 2026-11-11 — GitHub's HTTPS endpoint is unreachable from this network, so `git push origin main` now goes to GitHub over `ssh://git@ssh.github.com:443/...` and needs **no per-push environment variables**. Use `powershell -ExecutionPolicy Bypass -File .\scripts\sync_main_mirrors.ps1 -Sync` before publishing a completed `main` change; it checks the CNB mirror before writing either remote.
+- Local `origin` has two push URLs: GitHub **over SSH-443** and CNB Git over HTTPS. `main` keeps the existing GitHub `origin/main` upstream so normal Cursor/VS Code pull behavior remains unchanged. This is the **permanent** state since 2026-11-11 — GitHub's HTTPS endpoint is unreachable from this network, so `git push origin main` now goes to GitHub over `ssh://git@ssh.github.com:443/...` and needs **no per-push environment variables**. Use `powershell -ExecutionPolicy Bypass -File .\scripts\sync_main_mirrors.ps1 -Sync` before publishing a completed `main` change; it checks the CNB mirror before writing either remote. The script's default GitHub transport is **SSH-443** (fixed 2026-12-01 — its old default was the unreachable HTTPS URL, which made `-Sync` succeed once and fail the next time).
 - CNB registry is used as the preferred production image pull source in China; CNB Git is only a code mirror.
 
 ## Production Compose Combination (Source Of Truth)
@@ -99,14 +99,26 @@ git config --get-all remote.origin.pushurl    # push   -> 2 entries, order prese
 
 `scripts/sync_main_mirrors.ps1 -Sync` pushes **by explicit URL** (`$GitHubUrl` /
 `$CnbUrl`) rather than by remote name, so it works with the SSH-443 form.
-**But** `-Configure` rebuilds the push list from its parameters, and its default
-`$GitHubUrl` is the **unreachable HTTPS URL** ⇒ running `-Configure` without
-`-GitHubUrl` silently reverts this permanent fix. Always pass it explicitly:
+**Its default `$GitHubUrl` is now the SSH-443 URL** (fixed 2026-12-01). The old
+default was the **unreachable HTTPS URL**, and because HTTPS from this network is
+*flaky, not hard-down*, `-Sync` succeeded once and failed the next time —
+measured on the v7.42.0 release: `GitHub push failed; CNB was not changed.`
+⇒ `-Sync` / `-Configure` now work out of the box; `-GitHubUrl` is only needed to
+**override** the transport. The guard `tests/test_git_mirror_sync_script.py`
+asserts the default is SSH-443 and that the HTTPS URL is never a default.
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\sync_main_mirrors.ps1 -Sync
+
 powershell -ExecutionPolicy Bypass -File .\scripts\sync_main_mirrors.ps1 -Configure `
     -GitHubUrl "ssh://git@ssh.github.com:443/timberdayz/timber_dayz.git"
 ```
+
+> ⚠️ `-Sync` is **not** idempotent-safe on failure: when the GitHub push fails the
+> script throws **before** touching CNB ⇒ the two mirrors are left at different SHAs
+> (GitHub behind). That is the safe direction (CNB never got the commit), but the
+> next `-Sync` must be re-run — verify with `git ls-remote` on **both** remotes
+> before assuming the push landed.
 
 The two-mirror contract is unchanged (both remotes still receive the same commit);
 only the transport to GitHub differs. Verified 2026-11-03: both mirrors ended at the

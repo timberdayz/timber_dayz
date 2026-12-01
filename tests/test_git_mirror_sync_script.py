@@ -30,6 +30,15 @@ def test_git_mirror_sync_script_configures_origin_dual_push_urls_idempotently():
     source = SCRIPT.read_text(encoding="utf-8")
 
     assert "https://github.com/timberdayz/timber_dayz.git" in source
+    # ⚠ 默认 GitHub 地址必须是 **SSH-443**：github.com 的 HTTPS 从本网络 flaky
+    #（不是硬下线）⇒ 用 HTTPS 当默认值会让 `-Sync` / `-Configure` 时好时坏。
+    # 实测 2026-12-01（v7.42.0 发版）：同一条 `-Sync` 第一次成功、第二次报
+    # 「GitHub push failed; CNB was not changed.」⇒ 不可达地址只许留档，不许当默认值。
+    assert (
+        '[string]$GitHubUrl = "ssh://git@ssh.github.com:443/timberdayz/timber_dayz.git"'
+        in source
+    )
+    assert '[string]$GitHubUrl = "https://github.com/timberdayz/timber_dayz.git"' not in source
     assert "git config --unset-all remote.origin.pushurl" in source
     assert 'Invoke-Git @("remote", "set-url", "--push", "origin", $GitHubUrl)' in source
     assert (
