@@ -60,29 +60,21 @@
   - **用户实测**：2026-12-01 采集 + 单文件同步均成功（`single_file_3063` / `single_file_3064`，
     1/1 文件、耗时 3–6s、状态「同步成功」）。
   - **回滚** = 重新部署上一个 tag（v7.41.0）；本次无迁移、无软删、无数据面改动。
-  - **生产验收（2026-12-01，SSH 只读核验 `deploy@134.175.222.171`）**：流水线 `Deploy to Production`
-    （run `46643472253`）全绿；7 容器**全 healthy**；4 个应用容器镜像均为 `v7.42.0`；
-    `/healthz/ready` 报 `version=v7.42.0` / `ready` / `database=connected` / `dashboard=ready`；
-    DB 版本**未变**（`20260805_payroll_backfill_audit` ⇒ 无迁移执行）；磁盘 44G/178G（与部署前同）；
-    PG 连接 `xihong_erp` 库 idle=18 / active=1（与仓库历史实测的 18 一致）；
-    `deploy-logs` 179 → 181 **恰好一个新批次**（`20261201_202027`）⇒ CNB 镜像**未**触发二次部署；
-    视图重建「**成功 35 个、失败 0 个**」；巡检 `missing_targets`/`missing_objects` 仅 4 条，全部是
-    **已刻意下线**的 B 类成本分析视图；celery worker/beat healthy、`ready.`、无 `VersionMismatch`；
-    **镜像内确实是新代码**（`orderAndItem` ×3、`_ensure_order_and_item_dimension` ×2）。
-  - **导出列集实测（回答「切维度会不会改列集」）**：TikTok 11-14（旧组件）**186 列** vs 12-01
-    （新组件）**186 列**；Shopee 两次**逐列全等（89 列）** ⇒ **切「订单&产品」没有改变导出列集**。
-    归因关键：11-14 那次旧组件采集**本来就在 `orderAndItem` 维度**（导出里 `产品ID` / `平台SKU` /
-    `SKU ID` 都有值）⇒ 两次是同维度对照，差异 100% 是**上游漂移**（TikTok `回款金额(RMB)`→
-    `结算金额(RMB)`；Shopee 在 2026-06-07~06-15 之间删掉 `预估回款金额(RMB)`）。
+  - **生产验收（2026-12-01，SSH 只读核验 `deploy@134.175.222.171`）**：流水线 `Deploy to Production`（run
+    `46643472253`）全绿；7 容器**全 healthy**、4 个应用容器镜像均为 `v7.42.0`；`/healthz/ready` 报
+    `version=v7.42.0` / `ready` / `database=connected` / `dashboard=ready`；DB 版本**未变**（⇒ 无迁移）；
+    `deploy-logs` 179 → 181 **恰好一个新批次** ⇒ CNB **未**触发二次部署；视图重建「成功 35 失败 0」；
+    celery healthy、无 `VersionMismatch`；**镜像内确实是新代码**（`orderAndItem` ×3）。
+  - **导出列集实测（回答「切维度会不会改列集」）**：TikTok 11-14（旧组件）**186 列** vs 12-01（新组件）
+    **186 列**；Shopee 两次**逐列全等（89 列）** ⇒ **切「订单&产品」没有改变导出列集**。归因关键：11-14
+    那次旧组件采集**本来就在 `orderAndItem` 维度** ⇒ 两次是同维度对照，差异 100% 来自**上游漂移**
+    （TikTok `回款金额(RMB)`→`结算金额(RMB)`；Shopee 2026-06 删掉 `预估回款金额(RMB)`）。
   - **入库侧实测**：导出是**两行表头**（第 1 行合并分组标题，第 2 行列名）；入库**按实际文件表头动态
-    解析**（`header_columns` 存的是文件实际 186 列），`raw_data` **逐字保留原始键值**
-    （`利润(RMB)`=6.12 与 `利润`=58.63 同时在）⇒ **无数据丢失、无错列**；语义层取金额走
-    `semantic.resolve_alias()` 别名表（仓库明令**禁止**剥币种后缀解析：原币列与 (RMB) 列混算差约 3 倍）。
-  - **待跟进（下一版候选）**：上游改名使 `semantic_alias_registry.sql` 的
-    `('orders','settled_amount','回款金额(RMB)','tiktok')` **失效**；Shopee 的 `预估回款金额(RMB)`
-    2026-06 起已缺失 ⇒ `estimated_settlement_amount` 长期 NULL。**当前无 KPI 消费这两个字段**
-    （`settled_amount` 属「字典已登记、视图尚未输出」）⇒ GMV/利润口径未受影响。解除条件 = 别名表补新列名，
-    或确认这两个字段是否要进视图。**不是 v7.42.0 引入的** ⇒ 未在「当前未结」表新增行（该表契约上限 10 行）。
+    解析**（`header_columns` 存文件实际 186 列），`raw_data` **逐字保留原始键值** ⇒ **无数据丢失、无错列**；
+    语义层取金额走 `semantic.resolve_alias()`（仓库明令**禁止**剥币种后缀解析：原币与 (RMB) 列混算差约 3 倍）。
+  - **待跟进（下一版候选）**：上游改名使 `semantic_alias_registry.sql` 的 `('orders','settled_amount','回款金额(RMB)',
+    'tiktok')` 失效；Shopee 的 `预估回款金额(RMB)` 2026-06 起已缺失 ⇒ `estimated_settlement_amount` 长期 NULL
+    （**当前无 KPI 消费**）⇒ GMV/利润口径未受影响。解除条件 = 别名表补新列名。
 
 ## 上一发布：v7.40.0（2026-11-26）
 
@@ -117,6 +109,13 @@
 ## 已知未落地项
 
 （2026-11-11 复核新增，**必须留档** —— `CHANGELOG.md` 有两处引用本章节）
+
+### 订单域 GMV 虚高 +27.9%（2026-12-01 生产实测，根因已定位，待拍板去重口径）
+
+- `mart.shop_month_kpi` 合计 GMV **2,760,118.27** vs 按订单去重真值 **2,158,583.13** ⇒ **虚高 +27.9%**；
+  机制 = 同一订单被**重复采集**（2026-07-07 与 2026-10-13 两次）后 `data_hash` 不同被当成两行；根因在
+  `sql/mart/shop_month_kpi.sql` 行级 `SUM` 与 `COUNT(DISTINCT order_id)` 口径混用。详见
+  `docs/superpowers/plans/2026-12-01-orders-gmv-duplication-root-cause.md`。
 
 ### 律 3（派生层口径收回）在**库里**还没真正生效
 
