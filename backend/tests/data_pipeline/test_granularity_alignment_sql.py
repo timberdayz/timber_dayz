@@ -133,7 +133,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -151,7 +153,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -169,7 +173,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -187,7 +193,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -205,7 +213,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -223,7 +233,9 @@ async def test_shop_month_kpi_uses_monthly_only_without_daily_fallback(pg_databa
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )

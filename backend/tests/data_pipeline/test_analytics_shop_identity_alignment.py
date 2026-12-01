@@ -73,7 +73,9 @@ async def test_analytics_monthly_atomic_resolves_shop_account_identity_to_canoni
                             metric_date DATE,
                             raw_data JSONB,
                             data_hash VARCHAR(128),
-                            ingest_timestamp TIMESTAMP
+                            ingest_timestamp TIMESTAMP,
+                            -- 采集批次号（订单语义层按批次去重要用）
+                            file_id INTEGER
                         )
                         """
                     )
@@ -203,7 +205,9 @@ async def test_analytics_monthly_atomic_treats_dash_placeholders_as_null_metrics
                             metric_date DATE,
                             raw_data JSONB,
                             data_hash VARCHAR(128),
-                            ingest_timestamp TIMESTAMP
+                            ingest_timestamp TIMESTAMP,
+                            -- 采集批次号（订单语义层按批次去重要用）
+                            file_id INTEGER
                         )
                         """
                     )

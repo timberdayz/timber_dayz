@@ -17,31 +17,31 @@ CREATE SCHEMA IF NOT EXISTS semantic;
 
 CREATE OR REPLACE VIEW semantic.fact_orders_atomic AS
 WITH raw_orders AS (
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_shopee_orders_daily
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_shopee_orders_weekly
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_shopee_orders_monthly
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_tiktok_orders_daily
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_tiktok_orders_weekly
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_tiktok_orders_monthly
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_miaoshou_orders_daily
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_miaoshou_orders_weekly
     UNION ALL
-    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code
+    SELECT platform_code, shop_id, data_domain, granularity, metric_date, period_start_date, period_end_date, period_start_time, period_end_time, raw_data, header_columns, data_hash, ingest_timestamp, currency_code, file_id
     FROM b_class.fact_miaoshou_orders_monthly
 ),
 mapped AS (
@@ -166,7 +166,27 @@ mapped AS (
         header_columns,
         data_hash,
         ingest_timestamp,
-        currency_code
+        currency_code,
+        file_id,
+        -- ── 采集批次标识（2026-12-01） ──────────────────────────────
+        --
+        -- 「同一张订单被采集了第几次」的判定依据。三级回落，**优先用采集文件号**：
+        --   ① 云端：同步把本地事实表的 file_id 写进 raw_data 的
+        --      `_cloud_sync_source_file_id`（见 cloud_b_class_sync_service），
+        --      云端事实表的 file_id 列本身是 NULL（血缘指向本地，不落云端）；
+        --   ② 本地：事实表的 file_id 列（= 采集文件号）；
+        --   ③ 都没有：回落到入库时间的分钟桶（同一批采集的时间戳相邻）。
+        --
+        -- 为什么不能用「内容指纹 data_hash」：订单状态一变指纹就变
+        -- ⇒ 同一张订单的两次采集是两个不同哈希 ⇒ 哈希级去重拦不住。
+        COALESCE(
+            NULLIF(raw_data->>'_cloud_sync_source_file_id', ''),
+            NULLIF(file_id::text, ''),
+            'T' || to_char(
+                date_trunc('minute', ingest_timestamp AT TIME ZONE 'UTC'),
+                'YYYYMMDDHH24MI'
+            )
+        ) AS collection_batch_key
     FROM raw_orders
 ),
 cleaned AS (
@@ -349,7 +369,8 @@ cleaned AS (
         header_columns,
         data_hash,
         ingest_timestamp,
-        currency_code
+        currency_code,
+        collection_batch_key
     FROM mapped
 ),
 deduplicated AS (
@@ -367,6 +388,59 @@ deduplicated AS (
                 ingest_timestamp DESC
         ) AS rn
     FROM cleaned
+),
+-- ── 订单身份级去重（2026-12-01） ────────────────────────────────
+--
+-- 为什么**在哈希去重之后还要再叠一层**：
+--   哈希去重只能拦住「内容完全一样」的重复行。同一张订单被**再次采集**时，
+--   状态或金额可能变了 ⇒ 内容指纹 data_hash 也变了 ⇒ 哈希去重拦不住
+--   ⇒ 同一张订单在事实表里留下 2~3 行 ⇒ 下游按行 SUM(paid_amount)
+--   把同一笔成交**加了两三遍**（生产实测：看板 GMV 虚高 27.9%，
+--   订单数却是准的 —— 因为订单数用的是 COUNT(DISTINCT order_id)）。
+--
+-- 口径：**同一张订单只保留最近一次采集的那一批行**（以平台现状为准）。
+--   · 批次标识 collection_batch_key 见 mapped 层说明；
+--   · 保留「整批行」而不是「每单一行」：多 SKU 订单的每个 SKU 行都要留着，
+--     否则会漏掉件数（连带率会跟着错）。订单级金额只在其中一行上有值
+--     （入库时已把同订单其余行的订单级金额置空，见 orders_ingestion_normalizer）。
+--
+-- ⚠ 没有订单号的行**不参与**订单级去重：它们各自独立成行，必须全部保留
+--   （漏掉就是少算 GMV，比多算更难被发现）。
+order_batches AS (
+    SELECT
+        platform_code,
+        order_id,
+        collection_batch_key,
+        MAX(ingest_timestamp) AS batch_ingest
+    FROM deduplicated
+    WHERE rn = 1
+      AND order_id IS NOT NULL
+      AND order_id <> ''
+    GROUP BY platform_code, order_id, collection_batch_key
+),
+latest_order_batch AS (
+    SELECT DISTINCT ON (platform_code, order_id)
+        platform_code,
+        order_id,
+        collection_batch_key
+    FROM order_batches
+    ORDER BY platform_code, order_id, batch_ingest DESC, collection_batch_key DESC
+),
+order_deduplicated AS (
+    SELECT d.*
+    FROM deduplicated d
+    JOIN latest_order_batch l
+      ON d.platform_code = l.platform_code
+     AND d.order_id = l.order_id
+     AND d.collection_batch_key = l.collection_batch_key
+    WHERE d.rn = 1
+      AND d.order_id IS NOT NULL
+      AND d.order_id <> ''
+    UNION ALL
+    SELECT d.*
+    FROM deduplicated d
+    WHERE d.rn = 1
+      AND (d.order_id IS NULL OR d.order_id = '')
 ),
 alias_resolved AS (
     SELECT
@@ -432,7 +506,7 @@ alias_resolved AS (
         d.data_hash,
         d.ingest_timestamp,
         d.currency_code
-    FROM deduplicated d
+    FROM order_deduplicated d
     LEFT JOIN LATERAL (
         SELECT
             agg.candidate_count,
@@ -505,7 +579,6 @@ alias_resolved AS (
     LEFT JOIN core.shop_accounts canonical
       ON LOWER(COALESCE(canonical.platform, '')) = LOWER(COALESCE(d.platform_code, ''))
      AND canonical.shop_account_id = account_map.resolved_shop_account_id
-    WHERE d.rn = 1
 )
 SELECT
     platform_code,

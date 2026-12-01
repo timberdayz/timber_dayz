@@ -9,17 +9,17 @@ CREATE MATERIALIZED VIEW semantic.fact_orders_monthly_atomic_mv AS
 WITH raw_monthly_orders AS MATERIALIZED (
     SELECT
         platform_code, shop_id, data_domain, granularity,
-        metric_date, raw_data, data_hash, ingest_timestamp
+        metric_date, raw_data, data_hash, ingest_timestamp, file_id
     FROM b_class.fact_shopee_orders_monthly
     UNION ALL
     SELECT
         platform_code, shop_id, data_domain, granularity,
-        metric_date, raw_data, data_hash, ingest_timestamp
+        metric_date, raw_data, data_hash, ingest_timestamp, file_id
     FROM b_class.fact_tiktok_orders_monthly
     UNION ALL
     SELECT
         platform_code, shop_id, data_domain, granularity,
-        metric_date, raw_data, data_hash, ingest_timestamp
+        metric_date, raw_data, data_hash, ingest_timestamp, file_id
     FROM b_class.fact_miaoshou_orders_monthly
 ),
 mapped_monthly_orders AS MATERIALIZED (
@@ -96,7 +96,27 @@ mapped_monthly_orders AS MATERIALIZED (
         -- ``sql/semantic/orders_atomic.sql`` 的同名注释)。
         semantic.resolve_alias(raw_data, data_domain, 'sales_volume', platform_code, granularity) AS product_quantity_raw,
         data_hash,
-        ingest_timestamp
+        ingest_timestamp,
+        file_id,
+        -- ── 采集批次标识（2026-12-01） ──────────────────────────────
+        --
+        -- 「同一张订单被采集了第几次」的判定依据。三级回落，**优先用采集文件号**：
+        --   ① 云端：同步把本地事实表的 file_id 写进 raw_data 的
+        --      `_cloud_sync_source_file_id`（见 cloud_b_class_sync_service），
+        --      云端事实表的 file_id 列本身是 NULL（血缘指向本地，不落云端）；
+        --   ② 本地：事实表的 file_id 列（= 采集文件号）；
+        --   ③ 都没有：回落到入库时间的分钟桶（同一批采集的时间戳相邻）。
+        --
+        -- 为什么不能用「内容指纹 data_hash」：订单状态一变指纹就变
+        -- ⇒ 同一张订单的两次采集是两个不同哈希 ⇒ 哈希级去重拦不住。
+        COALESCE(
+            NULLIF(raw_data->>'_cloud_sync_source_file_id', ''),
+            NULLIF(file_id::text, ''),
+            'T' || to_char(
+                date_trunc('minute', ingest_timestamp AT TIME ZONE 'UTC'),
+                'YYYYMMDDHH24MI'
+            )
+        ) AS collection_batch_key
     FROM raw_monthly_orders
 ),
 normalized_monthly_orders AS MATERIALIZED (
@@ -200,7 +220,8 @@ normalized_monthly_orders AS MATERIALIZED (
             'g'
         ) AS normalized_store_label_raw,
         data_hash,
-        ingest_timestamp
+        ingest_timestamp,
+        collection_batch_key
     FROM mapped_monthly_orders
 ),
 prepared_identity_monthly_orders AS MATERIALIZED (
@@ -275,7 +296,8 @@ resolved_monthly_orders AS MATERIALIZED (
         m.product_quantity,
         m.profit,
         m.data_hash,
-        m.ingest_timestamp
+        m.ingest_timestamp,
+        m.collection_batch_key
     FROM prepared_identity_monthly_orders m
     LEFT JOIN LATERAL (
         SELECT
@@ -358,6 +380,59 @@ deduplicated_monthly_orders AS (
             ORDER BY ingest_timestamp DESC
         ) AS rn
     FROM resolved_monthly_orders
+),
+-- ── 订单身份级去重（2026-12-01） ────────────────────────────────
+--
+-- 为什么**在哈希去重之后还要再叠一层**：
+--   哈希去重只能拦住「内容完全一样」的重复行。同一张订单被**再次采集**时，
+--   状态或金额可能变了 ⇒ 内容指纹 data_hash 也变了 ⇒ 哈希去重拦不住
+--   ⇒ 同一张订单在事实表里留下 2~3 行 ⇒ 下游按行 SUM(paid_amount)
+--   把同一笔成交**加了两三遍**（生产实测：看板 GMV 虚高 27.9%，
+--   订单数却是准的 —— 因为订单数用的是 COUNT(DISTINCT order_id)）。
+--
+-- 口径：**同一张订单只保留最近一次采集的那一批行**（以平台现状为准）。
+--   · 批次标识 collection_batch_key 见 mapped_monthly_orders 层说明；
+--   · 保留「整批行」而不是「每单一行」：多 SKU 订单的每个 SKU 行都要留着，
+--     否则会漏掉件数（连带率会跟着错）。订单级金额只在其中一行上有值
+--     （入库时已把同订单其余行的订单级金额置空，见 orders_ingestion_normalizer）。
+--
+-- ⚠ 没有订单号的行**不参与**订单级去重：它们各自独立成行，必须全部保留
+--   （漏掉就是少算 GMV，比多算更难被发现）。
+order_batches AS (
+    SELECT
+        platform_code,
+        order_id,
+        collection_batch_key,
+        MAX(ingest_timestamp) AS batch_ingest
+    FROM deduplicated_monthly_orders
+    WHERE rn = 1
+      AND order_id IS NOT NULL
+      AND order_id <> ''
+    GROUP BY platform_code, order_id, collection_batch_key
+),
+latest_order_batch AS (
+    SELECT DISTINCT ON (platform_code, order_id)
+        platform_code,
+        order_id,
+        collection_batch_key
+    FROM order_batches
+    ORDER BY platform_code, order_id, batch_ingest DESC, collection_batch_key DESC
+),
+order_deduplicated_monthly_orders AS (
+    SELECT d.*
+    FROM deduplicated_monthly_orders d
+    JOIN latest_order_batch l
+      ON d.platform_code = l.platform_code
+     AND d.order_id = l.order_id
+     AND d.collection_batch_key = l.collection_batch_key
+    WHERE d.rn = 1
+      AND d.order_id IS NOT NULL
+      AND d.order_id <> ''
+    UNION ALL
+    SELECT d.*
+    FROM deduplicated_monthly_orders d
+    WHERE d.rn = 1
+      AND (d.order_id IS NULL OR d.order_id = '')
 )
 SELECT
     metric_date,
@@ -378,8 +453,7 @@ SELECT
     ingest_timestamp,
     identity_candidate_count,
     identity_candidates
-FROM deduplicated_monthly_orders
-WHERE rn = 1;
+FROM order_deduplicated_monthly_orders;
 
 CREATE INDEX IF NOT EXISTS ix_fact_orders_monthly_atomic_mv_period_platform_shop
 ON semantic.fact_orders_monthly_atomic_mv (metric_date, platform_code, shop_id);

@@ -2236,3 +2236,54 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
 
 ---
 
+## 归档：最新发布 v7.42.0（2026-12-01）
+
+
+> v7.42.0 的台账段落已按「台账瘦身约定」第 3 条（归档必须逐字节保留）
+
+> 从 `docs/superpowers/plans/STATUS.md` 移入本文件。
+
+
+## 最新发布：v7.42.0（2026-12-01）
+
+- **妙手订单采集新增「订单&产品」维度切换**（纯采集组件改动）。
+  - **问题**：妙手利润明细页顶部第一排是**维度** radio（订单 / **订单&产品** / 店铺 / 包裹）。
+    「订单」维度是订单级汇总，导出文件**没有 SKU 列** ⇒ 采不到 `sku_id` / `platform_sku` /
+    `product_sku`；「订单&产品」才是订单×SKU 明细。采集组件此前只切**平台**、从不切维度
+    ⇒ 落到哪个维度取决于页面上一次的状态。
+  - **实测确认「切换平台会把维度重置」**（2026-11-30，CDP 实连生产同款页面取证）：
+    把维度钉在「店铺」再切平台，维度立刻落回 `orderAndItem`；端到端跑生产组件方法时也复现
+    （切到 tiktok 后维度变成 `order`）⇒ 不能假设「切完平台维度还对」。
+    ⇒ 组件固定执行「**先切平台 → 再切维度 → 校验维度生效**」。
+  - **三个页面坑（都已处理）**：① `label.jx-radio.is-checked` **命中 2 个元素**（结算状态组
+    全部/已结算/未结算也用同 class）⇒ 遍历集合并同时校验「value 是平台」+「带 `is-checked`」；
+    ② `label.jx-radio` 本身被 tooltip 触发层覆盖、直接点会超时 ⇒ 点内部 `.platform-item`，
+    失败再 `force=True` 兜底；③ 平台点击**异步落定** ⇒ 轮询回读，超时**报错**而非静默继续
+    （否则会在上一个平台的页面上操作、采到错平台数据）。
+  - **定位方式不依赖 Playwright 独有的 `:has()`**（假对象的迷你 CSS 解析器不支持）
+    ⇒ 改为「先按 label 定位候选集合 → 逐个读内部 input 的 value」，真实 Playwright 与假对象都能跑。
+  - **部署面干净**：不涉及 `sql/` 视图资产、不涉及依赖锁文件 ⇒ 无视图重建、无依赖漂移。
+  - **门禁**：新增 `backend/tests/test_miaoshou_orders_dimension_switch.py`（**14 例**，可变页面模型
+    复现「切平台会重置维度」）；`test_miaoshou_orders_export_contract.py` 更新一处旧定位方式断言。
+  - **实测**：293 passed / 3 skipped（`-k "miaoshou or collection_component or component_runtime or
+    component_versions"`），`ruff check` 通过；真实页面上以生产组件方法在 tiktok ↔ shopee 之间反复切换，
+    全部落到「订单&产品」，截图确认明细行带 `产品ID` / `平台SKU` / `SKU ID`。
+  - **用户实测**：2026-12-01 采集 + 单文件同步均成功（`single_file_3063` / `single_file_3064`，
+    1/1 文件、耗时 3–6s、状态「同步成功」）。
+  - **回滚** = 重新部署上一个 tag（v7.41.0）；本次无迁移、无软删、无数据面改动。
+  - **生产验收（2026-12-01，SSH 只读核验 `deploy@134.175.222.171`）**：流水线 `Deploy to Production`（run
+    `46643472253`）全绿；7 容器**全 healthy**、4 个应用容器镜像均为 `v7.42.0`；`/healthz/ready` 报
+    `version=v7.42.0` / `ready` / `database=connected` / `dashboard=ready`；DB 版本**未变**（⇒ 无迁移）；
+    `deploy-logs` 179 → 181 **恰好一个新批次** ⇒ CNB **未**触发二次部署；视图重建「成功 35 失败 0」；
+    celery healthy、无 `VersionMismatch`；**镜像内确实是新代码**（`orderAndItem` ×3）。
+  - **导出列集实测（回答「切维度会不会改列集」）**：TikTok 11-14（旧组件）**186 列** vs 12-01（新组件）**186 列**；
+    Shopee 两次**逐列全等（89 列）** ⇒ **切「订单&产品」没有改变导出列集**。归因关键：11-14 那次旧组件采集**本来就在
+    `orderAndItem` 维度** ⇒ 差异 100% 来自**上游漂移**（详见根因文档 §4）。
+  - **入库侧实测**：导出是**两行表头**（第 1 行合并分组标题，第 2 行列名）；入库**按实际文件表头动态解析**，
+    `raw_data` **逐字保留原始键值** ⇒ **无数据丢失、无错列**；语义层取金额走 `semantic.resolve_alias()`（禁止剥币种后缀）。
+  - **待跟进（下一版候选）**：上游改名使 `semantic_alias_registry.sql` 的 `('orders','settled_amount','回款金额(RMB)',
+    'tiktok')` 失效；Shopee 的 `预估回款金额(RMB)` 2026-06 起已缺失 ⇒ `estimated_settlement_amount` 长期 NULL
+    （**当前无 KPI 消费**）⇒ GMV/利润口径未受影响。解除条件 = 别名表补新列名。
+
+---
+

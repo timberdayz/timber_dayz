@@ -3110,7 +3110,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3128,7 +3130,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3146,7 +3150,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3164,7 +3170,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3182,7 +3190,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3200,7 +3210,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_does_not_fallback_from_d
                         metric_date DATE,
                         raw_data JSONB,
                         data_hash VARCHAR(128),
-                        ingest_timestamp TIMESTAMP
+                        ingest_timestamp TIMESTAMP,
+                        -- 采集批次号（订单语义层按批次去重要用）
+                        file_id INTEGER
                     )
                     """
                 )
@@ -3362,7 +3374,9 @@ async def test_postgresql_dashboard_service_monthly_kpi_keeps_pv_and_uv_separate
                             metric_date DATE,
                             raw_data JSONB,
                             data_hash VARCHAR(128),
-                            ingest_timestamp TIMESTAMP
+                            ingest_timestamp TIMESTAMP,
+                            -- 采集批次号（订单语义层按批次去重要用）
+                            file_id INTEGER
                         )
                         """
                     )
@@ -3563,7 +3577,9 @@ async def test_business_overview_kpi_module_exposes_pv_uv_conversion_rates(pg_da
                             metric_date DATE,
                             raw_data JSONB,
                             data_hash VARCHAR(128),
-                            ingest_timestamp TIMESTAMP
+                            ingest_timestamp TIMESTAMP,
+                            -- 采集批次号（订单语义层按批次去重要用）
+                            file_id INTEGER
                         )
                         """
                     )

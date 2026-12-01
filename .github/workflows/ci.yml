@@ -400,6 +400,7 @@ jobs:
             backend/tests/test_guard_test_classification_contract.py \
             backend/tests/test_timestamp_defaults_migrations_contract.py \
             backend/tests/test_miaoshou_orders_dimension_switch.py \
+            backend/tests/data_pipeline/test_orders_order_level_dedup.py \
             tests/test_rebuild_views_materialized_self_heal.py \
             tests/test_reliability_services.py \
             tests/test_run_local_port_selection.py \

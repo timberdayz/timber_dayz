@@ -126,7 +126,9 @@ async def _create_orders_b_class_tables(session) -> None:
                     header_columns JSONB,
                     data_hash VARCHAR(128),
                     ingest_timestamp TIMESTAMP,
-                    currency_code VARCHAR(8)
+                    currency_code VARCHAR(8),
+                    -- 采集批次号（订单语义层按批次去重要用）
+                    file_id INTEGER
                 )
                 """
             )
@@ -948,7 +950,9 @@ async def test_shop_month_kpi_aligns_orders_alias_and_traffic_platform_shop_id(
                             metric_date DATE,
                             raw_data JSONB,
                             data_hash VARCHAR(128),
-                            ingest_timestamp TIMESTAMP
+                            ingest_timestamp TIMESTAMP,
+                            -- 采集批次号（订单语义层按批次去重要用）
+                            file_id INTEGER
                         )
                         """
                     )
