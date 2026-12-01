@@ -354,3 +354,74 @@ COALESCE(
 `backend/tests/data_pipeline/test_orders_order_level_dedup.py`（6 例同步用例，已进 CI 根契约清单）：
 批次口径表达式三处**逐字一致**、三处都有订单级去重、哈希级去重没被删、
 无订单号分支还在、看板/接口层不许直接汇总原始事实表。
+
+## 10. 重采完成与生产验收（2026-12-01 15:10 ~ 15:25）
+
+### 10.1 重新采集（Oct–11 月）
+
+- 采集任务 **706**（uuid `48a52f3b-0bfa-4508-a68c-4533588a38fb`，平台 `miaoshou`，粒度 `monthly`，
+  `date_range` 2026-10-01 ~ 2026-11-30）→ `completed`，2 个文件（shopee + tiktok）。
+- **两个必踩的坑**：
+  1. payload 必须带 `sub_domains: {"orders": ["shopee","tiktok"]}`。缺了它，解析器会去找
+     `miaoshou/orders_export` —— 那个组件**没有 stable 版本** ⇒ 任务创建直接报
+     `4202 Stable component not ready: No stable component version found for miaoshou/orders_export`
+     （stable 的是 `miaoshou/orders_shopee_export` / `orders_tiktok_export`）。
+  2. 妙手登录页有**图形验证码** ⇒ 任务卡在 `verification_required / graphical_captcha`；
+     截图裁剪放大后识别出验证码，经 `POST /api/collection/tasks/{uuid}/resume`
+     （body `{"captcha_code": "..."}`）回填 ⇒ 登录成功、开始采集。
+- 入库（celery 自动入库任务认领 `catalog_files` 3065 / 3066，UPSERT 进 B 类事实表）：
+
+  | 平台 | 行数 | 订单数 | 批次（file_id） | 覆盖月份 |
+  |---|---:|---:|---|---|
+  | shopee | 4,963 | 4,757 | 3065（**单一批次**） | 2026-10 / 2026-11 |
+  | tiktok | 815 | 783 | 3066（**单一批次**） | 2026-10 / 2026-11 |
+
+### 10.2 最终数字（本地与生产**逐位一致**）
+
+| 口径 | shopee | tiktok | 合计 |
+|---|---:|---:|---:|
+| 修复前（看板原值：行级求和） | 465,665.41 | 111,943.67 | **577,609.08** |
+| v7.43.0 修复后（老数据 + 订单级去重） | 335,153.17 | 53,617.46 | **388,770.63** |
+| **重采后（2026-12-01 最新采集）** | **335,153.17** | **53,636.29** | **388,789.46** |
+| 订单数（全程未变） | 4,757 | 783 | **5,540** |
+| 件数（修复后 / 重采后） | 5,468 / 5,468 | 838 / 838 | 6,306 / 6,306 |
+
+⇒ tiktok 多出的 **18.83**（+0.04%）不是重复，是**同一批 783 单的最新状态**
+（老数字用的是 11-14 那次采集，新数字用的是 12-01 这次）；shopee 逐位一致。
+
+### 10.3 生产验收（SSH 只读核验 `deploy@134.175.222.171`，2026-12-01 15:21）
+
+- **月链 12 个对象齐全**：`fact_orders_atomic` / `fact_orders_atomic_mv` /
+  `fact_orders_monthly_atomic` / `fact_orders_monthly_atomic_mv` / `mart.shop_month_kpi` /
+  `mart.platform_month_kpi` + 7 个 `api.business_overview_*` 模块。
+- **新去重口径确实在库里**：`pg_get_viewdef(...) LIKE '%collection_batch_key%'` ⇒
+  月度 MV 与 atomic 普通视图**都是 true**。
+- **看板三处口径一致**：`mart.shop_month_kpi` = `mart.platform_month_kpi` =
+  `api.business_overview_kpi_module` ⇒ shopee 335,153.17 / tiktok 53,636.29。
+- **新采集已同步上云**：云端 `b_class.fact_shopee_orders_monthly` 7,001 行、
+  `fact_tiktok_orders_monthly` 2,135 行（含 11-14 那次采集的旧批次）⇒ 语义层按批次去重后
+  保留 12-01 最新批次（4,963 / 815 行）⇒ **这就是去重规则在真实数据上生效的样子**。
+- 容器 7 个全 healthy、镜像 `v7.43.0`、`/healthz/ready` = `v7.43.0` / ready /
+  database=connected / dashboard=ready。
+
+### 10.4 ⚠️ 发布链缺口的两个形态（自测发现；生产当前安全）
+
+**形态 A：物化视图的定义变更在部署流程里没有落地路径。**
+部署只重建**普通视图**，物化视图只 REFRESH ⇒ 改 `sql/semantic/*_mv.sql` 不会生效。
+v7.43.0 首次部署就踩中了（库里 `fact_orders_monthly_atomic_mv` 仍是旧定义、看板照旧虚高）；
+已用「执行**已发布资产** + `psql -1` 单事务 + 先备份定义」在生产手工重建，
+并补建被 `CASCADE` 连带删掉的 10 个下游对象（`rebuild_views.py` 只重建「库里还存在」的视图）。
+
+**形态 B：刷新器回落到资产文件时，会「删了下游但不重建」。**
+MV 不存在时刷新器回落到执行资产文件，而资产文件第 6 行就是
+`DROP MATERIALIZED VIEW IF EXISTS semantic.fact_orders_monthly_atomic_mv CASCADE`
+⇒ 连带删掉 10 个下游；随后刷新器对下游普通视图打「已存在 ⇒ 跳过重建」
+⇒ **看板当场 `relation does not exist`**。本地 15:16 的 `data_ingested_refresh` 实跑复现了这条链路
+（本地靠 dashboard 安全网 `dashboard_safety_net_repair` 自愈回来，生产靠部署期
+`rebuild_views.py --all-plain-views` 兜底）。
+
+- 生产当前**安全**：MV 在 ⇒ 刷新走 REFRESH，不碰 CASCADE；12 个对象实测齐全。
+- 但下一个改 `sql/semantic/*_mv.sql` 的发版会**静默不生效** ⇒ 建议 v7.43.1 修
+  （`rebuild_views.py` 增 `--recreate-materialized-views`（显式目标 ⇒ 执行资产文件 DROP+CREATE）
+  + 重建「注册表已知但库里缺失」的普通视图 + 部署脚本用 env var 传目标 + CI 守护；
+  或把月链重构成「普通视图 + 薄 MV」以对齐 analytics 链）。
