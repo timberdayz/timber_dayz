@@ -8,12 +8,23 @@ from typing import Any
 
 from modules.components.base import ExecutionContext
 from modules.components.date_picker.base import DateOption
-from modules.components.export.base import ExportComponent, ExportMode, ExportResult, build_standard_output_root
+from modules.components.export.base import (
+    ExportComponent,
+    ExportMode,
+    ExportResult,
+    build_standard_output_root,
+)
 from modules.components.navigation.base import TargetPage
-from modules.platforms.miaoshou.components.date_picker import MiaoshouCustomDateRange, MiaoshouDatePicker
+from modules.platforms.miaoshou.components.date_picker import (
+    MiaoshouCustomDateRange,
+    MiaoshouDatePicker,
+)
 from modules.platforms.miaoshou.components.filters import MiaoshouFilters
 from modules.platforms.miaoshou.components.navigation import MiaoshouNavigation
-from modules.platforms.miaoshou.components.orders_config import OrdersSelectors
+from modules.platforms.miaoshou.components.orders_config import (
+    DIMENSION_ORDER_AND_ITEM,
+    OrdersSelectors,
+)
 from modules.utils.path_sanitizer import build_filename
 
 
@@ -31,7 +42,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
     data_domain = "orders"
     sub_domain: str | None = None
 
-    def __init__(self, ctx: ExecutionContext, selectors: OrdersSelectors | None = None) -> None:
+    def __init__(
+        self, ctx: ExecutionContext, selectors: OrdersSelectors | None = None
+    ) -> None:
         super().__init__(ctx)
         self.sel = selectors or OrdersSelectors()
         self.navigation_component = MiaoshouNavigation(ctx, self.sel)
@@ -40,7 +53,11 @@ class MiaoshouOrdersExportBase(ExportComponent):
 
     def _resolved_subtype(self) -> str:
         cfg = self.ctx.config or {}
-        return str(cfg.get("orders_subtype") or self.sub_domain or "shopee").strip().lower()
+        return (
+            str(cfg.get("orders_subtype") or self.sub_domain or "shopee")
+            .strip()
+            .lower()
+        )
 
     @staticmethod
     def _orders_subtype_label(subtype: str) -> str:
@@ -85,7 +102,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
         }
         return mapping.get(value, mapping.get(normalized, DateOption.YESTERDAY))
 
-    async def _first_visible(self, page: Any, names: list[str], *, role: str = "button", timeout: int = 1500) -> Any | None:
+    async def _first_visible(
+        self, page: Any, names: list[str], *, role: str = "button", timeout: int = 1500
+    ) -> Any | None:
         for name in names:
             try:
                 locator = page.get_by_role(role, name=name).first
@@ -111,37 +130,215 @@ class MiaoshouOrdersExportBase(ExportComponent):
             await page.wait_for_timeout(self.sel.close_poll_interval_ms)
 
     async def _ensure_orders_subtype_selected(self, page: Any, subtype: str) -> None:
-        label = self._orders_subtype_label(subtype)
-        platform_label = page.get_by_text("平台", exact=True).first
-        platform_row = platform_label.locator(
-            "xpath=ancestor::*[.//*[@role='radiogroup']][1]"
-        ).first
-        target = platform_row.get_by_text(label, exact=True).first
-        await target.wait_for(state="visible", timeout=5000)
+        """切到目标平台，并**等待平台真正落定**。
+
+        为什么必须等（2026-11-30 实测）
+        ------------------------------
+        平台 radio 的选中态是 ``label.jx-radio.is-checked``，而点击后页面会
+        **异步**重新渲染整块利润明细 ⇒ 点击返回的瞬间 ``is-checked`` 可能
+        还没落到目标平台上。
+
+        ⇒ 这里轮询回读，直到「选中的平台 == 目标平台」才返回，
+        否则后续切维度会作用在**上一个平台**的页面上。
+        """
+        subtype_norm = (subtype or "shopee").strip().lower()
+        radio = await self._find_radio_by_input_value(
+            page,
+            "label.jx-radio",
+            subtype_norm,
+            timeout=10000,
+        )
+
+        radio_class = await radio.get_attribute("class") or ""
+        if self.sel.platform_checked_class not in radio_class:
+            # ⚠ ``label.jx-radio`` 外面裹着 tooltip 触发层，直接点 label
+            #   会被覆盖 ⇒ 点内部可见的文本节点（``platform-item``）。
+            await self._click_platform_radio(page, radio)
+
+        await self._wait_for_state(
+            page,
+            self._active_platform_value,
+            subtype_norm,
+            label=f"platform={subtype_norm}",
+        )
+
+    async def _find_radio_by_input_value(
+        self,
+        page: Any,
+        label_selector: str,
+        value: str,
+        *,
+        timeout: int,
+    ) -> Any:
+        """按「label 内部 radio input 的 value」定位对应的 label 元素。
+
+        为什么不用 ``label:has(input[value=...])``
+        ------------------------------------------
+        ``:has()`` 是 Playwright 独有的扩展选择器，仓库内的测试假对象
+        （``backend/tests/miaoshou_page_fakes.py``）的迷你 CSS 解析器
+        **不支持**它 ⇒ 用它写生产代码就没法做行为级测试。
+
+        ⇒ 改成「先按 label 定位候选集合 → 逐个读内部 input 的 value」，
+        语义完全等价，且真实 Playwright 与假对象都能跑。
+        """
+        candidates = page.locator(label_selector)
+        deadline_ms = timeout
+        waited_ms = 0
+        while True:
+            total = await candidates.count()
+            for index in range(total):
+                candidate = candidates.nth(index)
+                try:
+                    input_el = candidate.locator('input[type="radio"]').first
+                    if await input_el.count() == 0:
+                        continue
+                    if await input_el.get_attribute("value") == value:
+                        return candidate
+                except Exception:
+                    continue
+            if waited_ms >= deadline_ms:
+                raise RuntimeError(
+                    f"未找到 {label_selector} 中 value={value} 的 radio（等待 {deadline_ms}ms）"
+                )
+            await page.wait_for_timeout(self.sel.switch_settle_poll_interval_ms)
+            waited_ms += self.sel.switch_settle_poll_interval_ms
+
+    async def _click_platform_radio(self, page: Any, radio: Any) -> None:
+        """点击平台 radio：优先点内部可见节点，被遮挡时强制点击兜底。"""
+        inner = radio.locator(f".{self.sel.platform_item_class}").first
         try:
-            checked = await target.evaluate(
-                """el => {
-                    const root = el.closest('[role="radio"], label, .ant-radio-wrapper, .jx-radio, .arco-radio');
-                    if (!root) return false;
-                    return root.getAttribute('aria-checked') === 'true'
-                        || root.className.includes('checked')
-                        || !!root.querySelector('input[type="radio"]:checked');
-                }"""
-            )
+            await inner.click(timeout=6000)
+            return
         except Exception:
-            checked = False
-        if not checked:
-            await target.click(timeout=1500)
+            pass
+        await radio.click(timeout=8000, force=True)
+
+    async def _active_platform_value(self, page: Any) -> str | None:
+        """回读当前**选中**的平台。
+
+        ⚠ 两个坑（2026-11-30 实测）
+        ---------------------------
+        1. 不能直接用 ``label.jx-radio.is-checked``：页面上**还有一组**
+           ``label.jx-radio``（结算状态：全部/已结算/未结算），它同样带
+           ``is-checked`` ⇒ 该选择器命中 **2 个**元素。
+        2. 不能只看「是不是平台那三个」就返回：``shopee`` / ``tiktok`` /
+           ``lazada`` 三项**永远都在 DOM 里**（未选中也在）⇒ 必须**同时**
+           校验 ``is-checked``，否则永远返回第一个平台。
+
+        ⇒ 遍历 ``label.jx-radio`` 集合，取「value 是平台 + 带 is-checked」
+        的那一个。
+        """
+        candidates = page.locator("label.jx-radio")
+        try:
+            total = await candidates.count()
+        except Exception:
+            return None
+        for index in range(total):
+            candidate = candidates.nth(index)
+            try:
+                input_el = candidate.locator('input[type="radio"]').first
+                if await input_el.count() == 0:
+                    continue
+                value = await input_el.get_attribute("value")
+                if value not in self.sel.subtypes:
+                    continue
+                css_class = await candidate.get_attribute("class") or ""
+            except Exception:
+                continue
+            if self.sel.platform_checked_class in css_class:
+                return value
+        return None
+
+    async def _active_dimension_value(self, page: Any) -> str | None:
+        """回读当前选中的维度。
+
+        维度 radio 在 ``div.jx-radio-group.dimension-radio-group`` 里，选中态
+        是 ``label`` 上的 ``is-active``（**不是** ``aria-checked``）。
+        限定在 dimension 组内 ⇒ 不会与结算状态那组 radio 混淆。
+        """
+        active = page.locator(
+            '.{0} label.jx-radio-button.is-active input[type="radio"]'.format(
+                self.sel.dimension_radio_group_class
+            )
+        ).first
+        try:
+            if await active.count() == 0:
+                return None
+            return await active.get_attribute("value")
+        except Exception:
+            return None
+
+    async def _wait_for_state(
+        self,
+        page: Any,
+        reader: Any,
+        expected: str,
+        *,
+        label: str,
+    ) -> None:
+        """轮询回读页面状态直到落定，超时抛错。"""
+        deadline_ms = self.sel.switch_settle_timeout_ms
+        waited_ms = 0
+        last: str | None = None
+        while waited_ms <= deadline_ms:
+            last = await reader(page)
+            if last == expected:
+                return
+            await page.wait_for_timeout(self.sel.switch_settle_poll_interval_ms)
+            waited_ms += self.sel.switch_settle_poll_interval_ms
+        raise RuntimeError(
+            f"{label} 未在 {deadline_ms}ms 内落定（期望 {expected}，实际 {last}）"
+        )
+
+    async def _ensure_order_and_item_dimension(self, page: Any) -> None:
+        """切到「订单&产品」维度并校验生效。
+
+        为什么必须显式切（2026-11-30 实测）
+        ------------------------------------
+        * 「订单」维度导出的文件**没有 SKU 列** ⇒ 采不到 ``sku_id`` /
+          ``platform_sku`` / ``product_sku``。
+        * **切换平台会把维度重置**：实测先把维度钉在「店铺」，再切平台，
+          维度落回 ``orderAndItem`` ⇒ 不能假设「切完平台维度还对」。
+          ⇒ 顺序必须是「先切平台 → 再切维度」，且每次换平台都要重切。
+
+        维度 radio 的选中态是 ``label`` 上的 ``is-active``（**不是**
+        ``aria-checked``），所以按 class 判定。
+        """
+        target_value = DIMENSION_ORDER_AND_ITEM
+        current = await self._active_dimension_value(page)
+        if current == target_value:
+            return
+
+        label = await self._find_radio_by_input_value(
+            page,
+            "label.jx-radio-button",
+            target_value,
+            timeout=10000,
+        )
+        await label.click(timeout=8000)
+
+        await self._wait_for_state(
+            page,
+            self._active_dimension_value,
+            target_value,
+            label=f"dimension={target_value}",
+        )
 
     async def _click_search(self, page: Any) -> None:
-        search_button = await self._first_visible(page, list(self.sel.search_button_texts))
+        search_button = await self._first_visible(
+            page, list(self.sel.search_button_texts)
+        )
         if search_button is None:
             raise RuntimeError("搜索按钮不可见")
         await search_button.click(timeout=1500)
 
     async def _wait_search_results_ready(self, page: Any) -> None:
-        await page.get_by_text("数据汇总", exact=False).first.wait_for(state="visible", timeout=15000)
-        await page.get_by_text("订单信息", exact=False).first.wait_for(state="visible", timeout=15000)
+        await page.get_by_text("数据汇总", exact=False).first.wait_for(
+            state="visible", timeout=15000
+        )
+        await page.get_by_text("订单信息", exact=False).first.wait_for(
+            state="visible", timeout=15000
+        )
 
     async def _ensure_export_menu_open(self, page: Any) -> None:
         button = await self._first_visible(page, list(self.sel.export_button_texts))
@@ -151,10 +348,14 @@ class MiaoshouOrdersExportBase(ExportComponent):
             await button.click(timeout=1500)
         except Exception:
             await button.hover(timeout=1500)
-        await page.get_by_role("menuitem", name="导出全部订单").first.wait_for(state="visible", timeout=5000)
+        await page.get_by_role("menuitem", name="导出全部订单").first.wait_for(
+            state="visible", timeout=5000
+        )
 
     async def _click_export_all_orders(self, page: Any) -> None:
-        await page.get_by_role("menuitem", name="导出全部订单").first.click(timeout=1500)
+        await page.get_by_role("menuitem", name="导出全部订单").first.click(
+            timeout=1500
+        )
 
     async def _confirm_export_if_needed(self, page: Any) -> None:
         for title in self.sel.export_confirm_dialog_titles:
@@ -178,7 +379,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
 
             for button_text in self.sel.export_confirm_button_texts:
                 try:
-                    confirm_button = dialog.get_by_role("button", name=button_text).first
+                    confirm_button = dialog.get_by_role(
+                        "button", name=button_text
+                    ).first
                     await confirm_button.wait_for(state="visible", timeout=1000)
                     await confirm_button.click(timeout=1500)
                     return
@@ -191,13 +394,17 @@ class MiaoshouOrdersExportBase(ExportComponent):
         progress = page.get_by_role("progressbar").first
         await progress.wait_for(state="visible", timeout=10000)
 
-    async def _wait_export_complete(self, page: Any, download: Any, *, subtype: str) -> Path:
+    async def _wait_export_complete(
+        self, page: Any, download: Any, *, subtype: str
+    ) -> Path:
         try:
             await self._wait_export_progress_ready(page)
         except Exception:
             pass
 
-        out_root = build_standard_output_root(self.ctx, data_type="orders", granularity="manual", subtype=subtype)
+        out_root = build_standard_output_root(
+            self.ctx, data_type="orders", granularity="manual", subtype=subtype
+        )
         out_root.mkdir(parents=True, exist_ok=True)
 
         raw_name = getattr(download, "suggested_filename", None) or "orders.xlsx"
@@ -209,7 +416,12 @@ class MiaoshouOrdersExportBase(ExportComponent):
 
         account = self.ctx.account or {}
         cfg = self.ctx.config or {}
-        account_label = account.get("label") or account.get("store_name") or account.get("username") or "unknown"
+        account_label = (
+            account.get("label")
+            or account.get("store_name")
+            or account.get("username")
+            or "unknown"
+        )
         shop_name = cfg.get("shop_name") or account.get("store_name") or "unknown_shop"
         target = out_root / build_filename(
             ts=datetime.now().strftime("%Y%m%d_%H%M%S"),
@@ -230,7 +442,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
 
         return target
 
-    async def run(self, page: Any, mode: ExportMode = ExportMode.STANDARD) -> ExportResult:  # type: ignore[override]
+    async def run(
+        self, page: Any, mode: ExportMode = ExportMode.STANDARD
+    ) -> ExportResult:  # type: ignore[override]
         try:
             cfg = self.ctx.config or {}
             subtype = self._resolved_subtype()
@@ -254,7 +468,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
                 raise RuntimeError(nav_result.message or "navigation failed")
             await self.stabilize_safe_notices(page, label="before-first-action cleanup")
             await self._ensure_popup_closed(page)
+            # 顺序有讲究：先切平台（平台切换会把维度重置），再切维度。
             await self._ensure_orders_subtype_selected(page, subtype)
+            await self._ensure_order_and_item_dimension(page)
 
             if custom_range:
                 date_result = await self.date_picker_component.apply_custom_range(

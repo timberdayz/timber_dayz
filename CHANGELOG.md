@@ -1,4 +1,62 @@
 # Changelog - 西虹 ERP 系统
+## [v7.42.0] - 2026-12-01 - 妙手订单采集新增「订单&产品」维度切换
+
+> **纯采集组件改动**：不涉及 `sql/` 视图资产、不涉及依赖锁文件 ⇒ 部署面无视图重建、无依赖漂移。
+> **口径零改动**：采集到的数据仍然是同一批订单，只是**保证**导出的文件带 SKU 列。
+> 回滚 = 重新部署上一个 tag（v7.41.0）。
+
+### 一、问题：订单采集可能落在「订单」维度 ⇒ SKU 列全丢
+
+妙手利润明细页（`/stat/profit_statistics/detail`）顶部第一排是**维度** radio：
+
+| 文案 | input value | 选中态 class |
+|---|---|---|
+| 订单 | `order` | `is-active` |
+| **订单&产品** | **`orderAndItem`** | **`is-active`** |
+| 店铺 | `shop` | `is-active` |
+| 包裹 | `package` | `is-active` |
+
+- **「订单」维度是订单级汇总**，导出的文件里**没有** SKU 列
+  ⇒ 采不到 `sku_id` / `platform_sku` / `product_sku`；
+- **「订单&产品」维度**才是订单×SKU 明细，导出文件带 `产品ID` / `平台SKU` / `SKU ID`。
+
+采集组件此前只切**平台**，从不切维度 ⇒ 落到哪个维度取决于页面上一次的状态。
+
+### 二、实测确认：**切换平台会把维度重置**（2026-11-30，CDP 实连生产同款页面取证）
+
+把维度钉在「店铺」再切平台，维度立刻落回 `orderAndItem`；端到端跑生产组件方法时也复现：
+切到 tiktok 后维度变成 `order`。⇒ **不能假设「切完平台维度还对」**，必须显式重切并校验。
+
+⇒ 组件固定执行「**先切平台 → 再切维度 → 校验维度生效**」。
+
+### 三、三个会让实现踩坑的页面细节（都已处理）
+
+| # | 坑 | 实测事实 | 处理 |
+|---|---|---|---|
+| 1 | `label.jx-radio.is-checked` **命中 2 个元素** | 结算状态组（全部/已结算/未结算）也用同样的 class | 遍历集合，同时校验「value 是平台」+「带 `is-checked`」 |
+| 2 | `label.jx-radio` **本身点不动** | 外面裹着 tooltip 触发层，直接点会超时 | 点内部可见的 `.platform-item` 节点，失败再 `force=True` 兜底 |
+| 3 | 平台点击**异步落定** | 点击返回瞬间选中态还没变 | 轮询回读；超时**报错**而非静默继续（否则会在上一个平台的页面上操作，采到错平台数据） |
+
+### 四、定位方式：不依赖 Playwright 独有的 `:has()`
+
+`label:has(input[value=...])` 是 Playwright 扩展语法，仓库测试假对象
+（`backend/tests/miaoshou_page_fakes.py`）的迷你 CSS 解析器**不支持** ⇒ 用它写生产代码
+就没法做行为级测试。
+
+⇒ 改为「先按 label 定位候选集合 → 逐个读内部 input 的 value」，语义等价，真实 Playwright
+与假对象都能跑。
+
+### 五、门禁
+
+- `backend/tests/test_miaoshou_orders_dimension_switch.py`（**新增 14 例**）：用可变页面模型
+  复现「切平台会重置维度」，覆盖平台/维度读回、点击、无效切换必须报错、两个平台都要落到
+  「订单&产品」。
+- `backend/tests/test_miaoshou_orders_export_contract.py`：更新一处断言旧定位方式的用例。
+
+**实测**：293 passed / 3 skipped（`-k "miaoshou or collection_component or component_runtime or component_versions"`），
+`ruff check` 通过。真实页面上以生产组件方法在 tiktok ↔ shopee 之间反复切换，全部落到
+「订单&产品」，截图确认明细行带 `产品ID` / `平台SKU` / `SKU ID`。
+
 ## [v7.41.0] - 2026-11-29 - 费用管理页 + 人员店铺归属页数据密度改造 + 用户侧「备注」字段退役
 
 > **含 1 个软删迁移**：`current_schema_20261246_cleanup_expense_placeholder_rows`（**可降级**，按批次标记精确还原）。

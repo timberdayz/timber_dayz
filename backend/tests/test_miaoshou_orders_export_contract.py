@@ -3,9 +3,15 @@ from pathlib import Path
 from modules.components.base import ExecutionContext
 from modules.components.date_picker.base import DateOption
 from modules.platforms.miaoshou.components.orders_config import OrdersSelectors
-from modules.platforms.miaoshou.components.orders_export_base import MiaoshouOrdersExportBase
-from modules.platforms.miaoshou.components.orders_shopee_export import MiaoshouOrdersShopeeExport
-from modules.platforms.miaoshou.components.orders_tiktok_export import MiaoshouOrdersTiktokExport
+from modules.platforms.miaoshou.components.orders_export_base import (
+    MiaoshouOrdersExportBase,
+)
+from modules.platforms.miaoshou.components.orders_shopee_export import (
+    MiaoshouOrdersShopeeExport,
+)
+from modules.platforms.miaoshou.components.orders_tiktok_export import (
+    MiaoshouOrdersTiktokExport,
+)
 
 
 def _ctx():
@@ -20,18 +26,28 @@ def _ctx():
 def test_miaoshou_orders_export_builds_orders_detail_url_by_subtype():
     component = MiaoshouOrdersExportBase(_ctx())
 
-    assert component._orders_detail_url("shopee") == "https://erp.91miaoshou.com/stat/profit_statistics/detail?platform=shopee"
-    assert component._orders_detail_url("tiktok") == "https://erp.91miaoshou.com/stat/profit_statistics/detail?platform=tiktok"
+    assert (
+        component._orders_detail_url("shopee")
+        == "https://erp.91miaoshou.com/stat/profit_statistics/detail?platform=shopee"
+    )
+    assert (
+        component._orders_detail_url("tiktok")
+        == "https://erp.91miaoshou.com/stat/profit_statistics/detail?platform=tiktok"
+    )
 
 
 def test_miaoshou_orders_export_returns_success_message_and_file_path():
     component = MiaoshouOrdersExportBase(_ctx())
 
-    result = type(component)._build_success_result("ok", "data/raw/2026/miaoshou_orders_monthly_20260327_120000.xlsx")
+    result = type(component)._build_success_result(
+        "ok", "data/raw/2026/miaoshou_orders_monthly_20260327_120000.xlsx"
+    )
 
     assert result.success is True
     assert result.message == "ok"
-    assert result.file_path == "data/raw/2026/miaoshou_orders_monthly_20260327_120000.xlsx"
+    assert (
+        result.file_path == "data/raw/2026/miaoshou_orders_monthly_20260327_120000.xlsx"
+    )
 
 
 def test_miaoshou_orders_export_returns_error_message_in_message_field():
@@ -74,7 +90,9 @@ def test_miaoshou_orders_config_declares_date_shortcuts_and_custom_inputs():
 
 
 def test_miaoshou_orders_export_source_captures_download_before_menu_click():
-    source = Path("modules/platforms/miaoshou/components/orders_export_base.py").read_text(encoding="utf-8")
+    source = Path(
+        "modules/platforms/miaoshou/components/orders_export_base.py"
+    ).read_text(encoding="utf-8")
 
     assert "async with page.expect_download(" in source
     assert "导出全部订单" in source
@@ -82,13 +100,27 @@ def test_miaoshou_orders_export_source_captures_download_before_menu_click():
     assert "await self._click_search(page)" in source
 
 
-def test_miaoshou_orders_export_scopes_orders_subtype_to_platform_row_instead_of_global_text_match():
-    source = Path("modules/platforms/miaoshou/components/orders_export_base.py").read_text(encoding="utf-8")
+def test_miaoshou_orders_export_scopes_orders_subtype_to_platform_radio_instead_of_global_text_match():
+    """平台定位必须落在**平台 radio** 上，不能用全局文本匹配。
 
-    assert 'target = page.get_by_text(label, exact=True).first' not in source
-    assert "platform_label = page.get_by_text(\"平台\", exact=True).first" in source
-    assert "platform_row" in source
-    assert "平台" in source
+    历史做法：``page.get_by_text("平台")`` → 往上找 radiogroup 祖先 →
+    在里面按文案找平台名。2026-11-30 实测该结构成立，但「按文案找」
+    仍依赖 label 文本，且结算状态那组 ``label.jx-radio`` 同样带
+    ``is-checked`` ⇒ 容易误判。
+
+    现在改成：**按 radio input 的 value 定位**（``shopee`` / ``tiktok`` /
+    ``lazada``），与页面文案解耦，也不会撞上结算状态组。
+    """
+    source = Path(
+        "modules/platforms/miaoshou/components/orders_export_base.py"
+    ).read_text(encoding="utf-8")
+
+    assert "target = page.get_by_text(label, exact=True).first" not in source
+    assert 'page.get_by_text("平台", exact=True).first' not in source
+    assert "label.jx-radio" in source
+    assert "_find_radio_by_input_value" in source
+    # 平台 radio 的选中态 class 是 is-checked（不是 aria-checked）
+    assert "is-checked" in source
 
 
 def test_miaoshou_order_export_wrappers_fix_sub_domains():
@@ -113,6 +145,8 @@ def test_miaoshou_orders_config_declares_export_confirm_dialog_candidates():
 
 
 def test_miaoshou_orders_export_source_confirms_export_when_dialog_appears():
-    source = Path("modules/platforms/miaoshou/components/orders_export_base.py").read_text(encoding="utf-8")
+    source = Path(
+        "modules/platforms/miaoshou/components/orders_export_base.py"
+    ).read_text(encoding="utf-8")
 
     assert "await self._confirm_export_if_needed(page)" in source

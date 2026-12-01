@@ -2186,3 +2186,53 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
 | 收尾清理 | 遗留 worktree（`wt_f2`，v7.40.0 基线对比用）已 `git worktree remove --force`；2 个 pytest 遗留测试库容器（`admiring_ellis` / `brave_mclean`）已删；`%TEMP%` 一次性脚本（`probe_token.ps1` / `slim_status.py`）已不存在；本地 dev server（5173）与后端（8001）保留运行 |
 
 ---
+
+### 归档：最新发布 v7.41.0（2026-11-29）
+
+> v7.41.0 的台账段落已按「台账瘦身约定」第 3 条（归档必须逐字节保留）
+> 从 `docs/superpowers/plans/STATUS.md` 移入本文件。
+
+## 最新发布：v7.41.0（2026-11-29）
+
+- **费用管理页 + 人员店铺归属页数据密度改造**（用户侧「备注」字段同时退役）。
+  - **密度 SSOT 真正进构建**：密度三档规则原寄居 `frontend/src/assets/erp-layout.css`，
+    而该文件**从未被任何入口 import** ⇒ 页面写上 `erp-compact` 也只是挂了个类名，
+    实测 td 内边距仍是默认 8px、行高 41px、字号 14px ⇒ **一条密度规则都没命中**。
+    现独立成 `frontend/src/assets/erp-density.css` 并由 `main.js` 全局引入；
+    规则全部被三个密度类闸住，未声明密度类的页面**零影响**（抽查库存/目标/用户页均 `compact:false`）。
+  - **真机实测行高**：费用页 33–44px（均值 38，原 ~50）、表头 33px、7 张指标卡一行排完；
+    归属页 34–44px（均值 38，原 ~110）、表头 38px、成本明细压成一行摘要 + tooltip。
+  - **「+ 添加人员」入口移到固定左侧的店铺列**：人员列在横向滚动区之外（表宽 2446px > 视口），
+    入口原先落在滚动区里，整行看起来是空的。
+  - **用户侧「备注」字段退役**：`operating_costs.remark` 实测 233 行里 113 行有值、**全是批次标记**、
+    人工录入 0 条、附件 0 行 ⇒ UI 列删除、DB 列保留转系统所有（后端不再用客户端 `note` 覆盖它）；
+    普通保存命中软删行返回 400（复活只走 `/restore`）。
+  - **费用口径优化（同批合并）**：店铺范围口径 + 分摊维度接口化；
+    占位行软删迁移 `current_schema_20261246_cleanup_expense_placeholder_rows`（113 行，可降级）。
+  - **门禁补强**：新增 `erpDensityContract.test.mjs`（10 例）+ `shopAssignmentDensity.test.mjs`（7 例），
+    其中「密度文件必须被 main.js 引入」「规则只有一份出处」两条专门挡「规范进不了构建」；
+    新增真机测量脚本 `frontend/scripts/erpDensityMeasure.mjs`（会话在 httpOnly cookie 里）。
+  - **台账瘦身**：本次把已完结段落整体归档，STATUS.md 回到 400 行上限内
+    （CI 根契约清单里那条守护此前是红的）。
+  - **回滚** = 重新部署上一个 tag（v7.40.0）+ 执行降级迁移；
+    费用数据的软删按批次标记精确还原。
+  - **生产验收（2026-11-29，Deploy run `46182193782`）**：部署 success（20m21s）；
+    7 容器全 healthy 且镜像均为 `v7.41.0`；`current_schema` 链头 =
+    `current_schema_20261245_drop_b_cost_analysis_views`（= head），`core.alembic_version`
+    仍 `20260805_payroll_backfill_audit`；`/api/health` = `version=v7.41.0` +
+    `database=connected` + `dashboard=ready` + 633 routes + 执行器 healthy；后端日志无
+    traceback/error；前端产物实测含 `erp-compact`（**密度规则真的进了构建**）；
+    `/api/expenses` 未认证返 401；容器内代码确认 remark 已转系统所有。
+  - **⚠️ 占位行迁移的生产实际口径 ≠ 文档数字（V2 记账，不阻塞发布）**：谓词
+    （无备注 + 无附件 + 除 labor 外六科目全 0 + total=labor）在**生产库**命中 **95 行**
+    （2026-06 / 09 / 10 / 11 / 12 各 19 店，labor 合计 100,000.00 = 19 × 5 × 1052.63，
+    与「预建占位行」形态吻合）；docstring 与 CHANGELOG 的「113 行 / 118,947.37」是**开发库**口径。
+    连带看板影响：生产 **10 月也会变 `--`**（文档未列），**08 月不变**（文档原写
+    「20,027.79 → 1,080.42」；生产 08 月存活 13 行、labor 全 0，不满足谓词故未软删）。
+    ⇒ 迁移**行为正确**（只软删纯占位行），差的是文档数字；已发布 CHANGELOG 与**已应用**
+    迁移文件不改，口径以本行为准，下次发版标注为「开发库口径」。
+  - **既有红灯记账（V2）**：3 条后端 + 1 条根目录测试的既有红灯清单见归档文件
+    「发布证据（v7.41.0）」节 —— 均不在 CI 根契约清单，不阻塞发布。
+
+---
+
