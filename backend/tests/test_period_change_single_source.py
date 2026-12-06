@@ -78,16 +78,18 @@ def test_dashboard_service_does_not_divide_by_previous():
     for index, line in enumerate(text.splitlines(), start=1):
         if DIVIDE_BY_PREVIOUS.search(line):
             offenders.append(f"{DASHBOARD_SERVICE_PATH}:{index} {line.strip()}")
-    assert not offenders, "业务概览服务里出现了「除以上期」的裸除法：\n" + "\n".join(offenders)
+    assert not offenders, "业务概览服务里出现了「除以上期」的裸除法：\n" + "\n".join(
+        offenders
+    )
 
 
 def test_dashboard_service_calls_the_caliber():
     text = _read(DASHBOARD_SERVICE_PATH)
     assert "from backend.services.period_change_caliber import" in text
     # 店铺赛马 4 + 流量排名 2 + 数据对比 1 + KPI 卡片 1 = 8 个环比写入点
-    assert text.count("attach_period_change_fields(") >= 8, (
-        "环比写入点数量少于预期 —— 有调用点可能绕开了口径模块"
-    )
+    assert (
+        text.count("attach_period_change_fields(") >= 8
+    ), "环比写入点数量少于预期 —— 有调用点可能绕开了口径模块"
     # 店铺赛马 2（利润率 / 完成率）+ 流量排名 2（UV / PV 转化率）= 4 个百分点写入点
     assert text.count("attach_point_change_fields(") >= 4
     # 前端历史契约字段由口径模块翻译，不在服务里手写映射
@@ -130,6 +132,6 @@ def test_caliber_module_is_pure_function_without_db_access():
 def test_this_guard_is_listed_in_ci_root_contract_suite():
     """没人调用的守护不是守护。"""
     ci_text = _read(CI_WORKFLOW)
-    assert "backend/tests/test_period_change_single_source.py" in ci_text, (
-        "本守护不在 ci.yml 的根契约清单里 ⇒ 它在 CI 上不会跑，等于没写"
-    )
+    assert (
+        "backend/tests/test_period_change_single_source.py" in ci_text
+    ), "本守护不在 ci.yml 的根契约清单里 ⇒ 它在 CI 上不会跑，等于没写"

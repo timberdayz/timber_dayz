@@ -353,9 +353,7 @@ def _attach_shop_racing_change_fields(
     current["achievement_rate_previous"] = _to_optional_float(
         previous.get("achievement_rate")
     )
-    attach_period_change_fields(
-        current, "gmv", current.get("gmv"), previous.get("gmv")
-    )
+    attach_period_change_fields(current, "gmv", current.get("gmv"), previous.get("gmv"))
     attach_period_change_fields(
         current, "profit", current.get("profit"), previous.get("profit")
     )

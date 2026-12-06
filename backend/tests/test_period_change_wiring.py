@@ -34,10 +34,20 @@ def test_shop_racing_turnaround_row_matches_the_reported_defect():
     改造前这一行下发 ``profit_change_rate = -126.52``（页面显示「下降 126.52%」）。
     """
     row = _attach_shop_racing_change_fields(
-        {"gmv": 7267.91, "profit": 429.30, "order_count": 96, "avg_order_value": 75.71,
-         "achievement_rate": 34},
-        {"gmv": 6488.07, "profit": -1618.63, "order_count": 101, "avg_order_value": 64.24,
-         "achievement_rate": 31},
+        {
+            "gmv": 7267.91,
+            "profit": 429.30,
+            "order_count": 96,
+            "avg_order_value": 75.71,
+            "achievement_rate": 34,
+        },
+        {
+            "gmv": 6488.07,
+            "profit": -1618.63,
+            "order_count": 101,
+            "avg_order_value": 64.24,
+            "achievement_rate": 31,
+        },
     )
 
     assert row["profit_change_rate"] is None
@@ -81,8 +91,18 @@ def test_shop_racing_missing_previous_row_is_no_baseline():
 
 def test_traffic_ranking_emits_caliber_fields():
     row = _attach_traffic_change_fields(
-        {"visitor_count": 120, "page_views": 300, "uv_conversion_rate": 5.0, "pv_conversion_rate": 2.0},
-        {"visitor_count": 100, "page_views": 250, "uv_conversion_rate": 4.0, "pv_conversion_rate": 2.5},
+        {
+            "visitor_count": 120,
+            "page_views": 300,
+            "uv_conversion_rate": 5.0,
+            "pv_conversion_rate": 2.0,
+        },
+        {
+            "visitor_count": 100,
+            "page_views": 250,
+            "uv_conversion_rate": 4.0,
+            "pv_conversion_rate": 2.5,
+        },
     )
     assert row["visitor_count_change_rate"] == 20.0
     assert row["visitor_count_change_direction"] == DIRECTION_UP
