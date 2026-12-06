@@ -18,6 +18,11 @@ from backend.services.inventory.inventory_restock_service import (
 from backend.services.labor_cost_projection_service import (
     LABOR_COST_CALCULATION_VERSION,
 )
+from backend.services.period_change_caliber import (
+    attach_period_change_fields,
+    attach_point_change_fields,
+    legacy_change_type,
+)
 from backend.utils.config import get_settings
 from modules.core.logger import get_logger
 
@@ -290,20 +295,14 @@ def reduce_business_overview_kpi_rows(
     }
 
 
-def _change_pct(current: float, previous: float) -> float | None:
-    if current is None or previous is None:
-        return None
-    if previous == 0:
-        return None
-    return round((current - previous) * 100.0 / previous, 2)
-
-
-def _point_change(current: Any, previous: Any) -> float | None:
-    current_value = _to_optional_float(current)
-    previous_value = _to_optional_float(previous)
-    if current_value is None or previous_value is None:
-        return None
-    return round(current_value - previous_value, 2)
+# ── 环比口径 ──────────────────────────────────────────────────────────
+#
+# 环比的**唯一实现处**是 :mod:`backend.services.period_change_caliber`。
+# 本模块**不得**再出现任何 ``(本期 - 上期) / 上期`` 形式的裸除法 —— 由
+# ``backend/tests/test_period_change_single_source.py`` 源码扫描守护。
+#
+# 为什么：旧实现直接除以上期，上期为负时方向整体反转（扭亏为盈被显示成
+# 「下降 126.52%」）。口径、方向、负基期语义全部收敛到那一个模块里。
 
 
 def _profit_margin_value(profit: Any, gmv: Any) -> float | None:
@@ -354,27 +353,33 @@ def _attach_shop_racing_change_fields(
     current["achievement_rate_previous"] = _to_optional_float(
         previous.get("achievement_rate")
     )
-    current["gmv_change_rate"] = _change_pct(
-        _to_optional_float(current.get("gmv")),
-        _to_optional_float(previous.get("gmv")),
+    attach_period_change_fields(
+        current, "gmv", current.get("gmv"), previous.get("gmv")
     )
-    current["profit_change_rate"] = _change_pct(
-        _to_optional_float(current.get("profit")),
-        _to_optional_float(previous.get("profit")),
+    attach_period_change_fields(
+        current, "profit", current.get("profit"), previous.get("profit")
     )
-    current["order_count_change_rate"] = _change_pct(
-        _to_optional_float(current.get("order_count")),
-        _to_optional_float(previous.get("order_count")),
+    attach_period_change_fields(
+        current,
+        "order_count",
+        current.get("order_count"),
+        previous.get("order_count"),
     )
-    current["avg_order_value_change_rate"] = _change_pct(
-        _to_optional_float(current.get("avg_order_value")),
-        _to_optional_float(previous.get("avg_order_value")),
+    attach_period_change_fields(
+        current,
+        "avg_order_value",
+        current.get("avg_order_value"),
+        previous.get("avg_order_value"),
     )
-    current["profit_margin_change_value"] = _point_change(
+    attach_point_change_fields(
+        current,
+        "profit_margin",
         current_profit_margin,
         previous_profit_margin,
     )
-    current["achievement_rate_change_value"] = _point_change(
+    attach_point_change_fields(
+        current,
+        "achievement_rate",
         current.get("achievement_rate"),
         previous.get("achievement_rate"),
     )
@@ -396,19 +401,27 @@ def _attach_traffic_change_fields(
     current["pv_conversion_rate_previous"] = _to_optional_float(
         previous.get("pv_conversion_rate")
     )
-    current["visitor_count_change_rate"] = _change_pct(
-        _to_optional_float(current.get("visitor_count")),
-        _to_optional_float(previous.get("visitor_count")),
+    attach_period_change_fields(
+        current,
+        "visitor_count",
+        current.get("visitor_count"),
+        previous.get("visitor_count"),
     )
-    current["page_views_change_rate"] = _change_pct(
-        _to_optional_float(current.get("page_views")),
-        _to_optional_float(previous.get("page_views")),
+    attach_period_change_fields(
+        current,
+        "page_views",
+        current.get("page_views"),
+        previous.get("page_views"),
     )
-    current["uv_conversion_rate_change_value"] = _point_change(
+    attach_point_change_fields(
+        current,
+        "uv_conversion_rate",
         current.get("uv_conversion_rate"),
         previous.get("uv_conversion_rate"),
     )
-    current["pv_conversion_rate_change_value"] = _point_change(
+    attach_point_change_fields(
+        current,
+        "pv_conversion_rate",
         current.get("pv_conversion_rate"),
         previous.get("pv_conversion_rate"),
     )
@@ -434,12 +447,17 @@ def reduce_business_overview_comparison_rows(
         today = _to_optional_float(current_row.get(name))
         previous = _to_optional_float(previous_row.get(name))
         average = _to_optional_float(average_row.get(name))
-        metrics[name] = {
+        metric: dict[str, Any] = {
             "today": _round_or_none(today, 2),
             "yesterday": _round_or_none(previous, 2),
             "average": _round_or_none(average, 2),
-            "change": _change_pct(today, previous),
         }
+        attach_period_change_fields(metric, name, today, previous, rate_key="change")
+        # 前端历史契约读的是 ``change_type``（increase / decrease / neutral）。
+        # 它原先**从未被下发过** ⇒ 环比列的箭头与红绿一直失效。这里补上，
+        # 新代码请读 ``{name}_change_direction``。
+        metric["change_type"] = legacy_change_type(metric[f"{name}_change_direction"])
+        metrics[name] = metric
 
     target_sales_amount = _to_optional_float(current_row.get("target_sales_amount"))
     target_sales_quantity = _to_optional_float(current_row.get("target_sales_quantity"))
@@ -1417,9 +1435,13 @@ class PostgresqlDashboardService:
         )
         result = dict(current)
         for field_name in change_fields:
-            result[f"{field_name}_change"] = _change_pct(
-                _to_optional_float(current.get(field_name)),
-                _to_optional_float(previous.get(field_name)),
+            # KPI 卡片的历史键名是 ``{field}_change``（不是 ``_change_rate``）。
+            attach_period_change_fields(
+                result,
+                field_name,
+                current.get(field_name),
+                previous.get(field_name),
+                rate_key=f"{field_name}_change",
             )
         return result
 

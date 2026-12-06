@@ -1,4 +1,133 @@
 # Changelog - 西虹 ERP 系统
+## [未发布] - 业务概览环比口径归一（负基期不再把「扭亏为盈」显示成「下降」）
+
+> 这次改的是**口径**：环比第一次有了明确定义与唯一实现处。
+> 2026-12-06 业务反馈：某店铺上月利润 −1,618.63、本月 +429.30（扭亏为盈），
+> 页面显示红色「↓126.52%」。
+
+### 一、根因不是「算错了」，是「环比从未被定义过」
+
+- 旧实现只有一句顺手写的除法 `(本期 − 上期) × 100 ÷ 上期`；
+- 上期为负时除以负数 ⇒ 百分比符号与真实方向相反；
+- 指标词典里登记了 GMV、利润、转化率等十几个指标，**唯独没有「环比」**；
+- 全仓库只有这一处活跃实现，但被 4 个调用点共用，且没有任何测试锁住符号语义。
+
+### 二、本次做了什么
+
+- **唯一真源**：新建 `backend/services/period_change_caliber.py`（纯函数、无 DB 依赖）。
+  业务概览服务的 4 个调用点（店铺赛马 / 流量排名 / 数据对比 / KPI 卡片）全部改为调用它。
+- **口径**：上期 > 0 才给百分比；上期 ≤ 0 **不给百分比**，只给业务结论
+  （扭亏为盈 / 亏损扩大 / 亏损收窄 / 亏损持平 / 无可比基期）+ 绝对额。
+  **方向永远只看「本期比上期大还是小」**，与百分比符号无关。
+- **幅度封顶**：`|rate| > 999%` 时下发 `_rate_capped`，页面显示 `>999%`
+  （上期 5.93 元、本期 1,372.86 元 ⇒ 23051% 这类失真数字不再展示）。
+- **前端只渲染**：删除三个「按数值符号判方向」的旧函数，箭头红绿读后端
+  `_change_direction`，负基期文案读 `_change_state`；唯一保留的符号判断是
+  **旧缓存兜底**（180 秒缓存 + 24 小时降级快照可能返回旧结构）。
+- **顺带修好**：数据对比模块的环比列读 `change_type`，而后端从未下发过该字段
+  ⇒ 箭头与红绿一直失效；现由口径模块翻译下发。
+
+### 三、守护与登记
+
+- `backend/tests/test_period_change_caliber.py`（纯函数 37 项）
+- `backend/tests/test_period_change_single_source.py`（源码扫描：真源之外不许复刻）
+- `backend/tests/test_period_change_wiring.py`（接线：4 个调用点确实下发口径字段）
+- `frontend/tests/businessOverviewPeriodChange.test.mjs`（前端不复刻口径）
+- 三个后端守护已进 CI 根契约清单；指标词典 / 使用矩阵 / 状态表登记
+  `period_change_rate` 与 `point_change`；ADR-2026-12-06 记录决策与被否决方案。
+
+### 四、影响与回滚
+
+- **行为变更**：负基期行的显示从「↓126.52%」变为「扭亏为盈」，页面数字会变；
+- 纯计算口径变更，**无数据库迁移、无数据写入**；
+- 回滚 = revert 本批提交；前端已兼容缺少新字段的旧缓存结构。
+
+### 五、留给 V2 的技术债（不在本批）
+
+- 业务概览接口仍无 Pydantic `response_model`（路由直接返回字典，新字段无类型约束）；
+- `sql/metabase_questions/` 里的历史环比 SQL 副本属死代码（Metabase 已不在运行链路）。
+
+## [未发布] - Playwright / Chromium 版本基线统一（一个 pin，其余派生）
+
+> 这次改的不是业务口径，而是**依赖基线的真源结构**。
+> 2026-12-04 实测发现三档漂移：本机 Python 跑 playwright 1.54.0 / Chromium 139，
+> Node 跑 1.58.2 / Chromium 145，而仓库锁文件写的是 1.64.1 / Chromium 156
+> ⇒ 同一台机器、同一批账号 profile，前后端与生产落在三个不同的浏览器内核上。
+
+### 一、根因不是「忘了升级」，是版本号有多个能独立改写的来源
+
+- `requirements.lock.txt`（生产唯一真相源）
+- `requirements.txt`（直接依赖声明，由镜像门禁交叉校验）
+- `.github/workflows/ci.yml` 里曾硬编码 `pip install "playwright==1.64.1"`
+  ⇒ 改 lock 不会改它，**CI 与生产镜像各走各的**
+- `Dockerfile.collection` 的注释写死版本号 ⇒ 升级即过期
+- `frontend/package.json` 的 `^1.54.2` 范围声明 ⇒ `npm install` 会解析出与 lock 不同的版本
+
+### 二、本次做了什么
+
+- **Python 侧**：`requirements.lock.txt` 与 `requirements.txt` 的 playwright 钉到 1.65.3
+  （PyPI 最新，2026-12-01 发布）。
+- **Node 侧**：`frontend/package.json` 从 `^1.54.2` 改为**精确** `1.65.2`
+  （npm latest，2026-11-14 发布），`frontend/package-lock.json` 同步重生成。
+- **删影子真源**：`ci.yml` 里硬编码的第二次 `pip install playwright` **删除**
+  （不是把数字同步过去 —— 同步数字等于新增第二处真源）。
+- **注释去版本化**：`ci.yml` 与 `Dockerfile.collection` 的注释改成版本无关表述。
+- **新增守卫**：`scripts/verify_playwright_version_ssot.py`
+  （断言无影子钉版 / Python 两侧 pin 相等 / Node 声明与 lock 一致），
+  配套 pytest 守护 `tests/test_playwright_version_ssot_guard.py` 已进 CI 根契约清单。
+- **两端内核一致性可静态核验**：Chromium 版本没有独立真源（由 Playwright 版本派生），
+  所以「前后端同一套内核」靠比对两个客户端内置的 `browsers.json`；
+  `frontend-smoke` job 用 `--require-parity` 强制这一步。
+
+### 三、规则文档只写指针，不写版本号
+
+- `docs/guides/DEVELOPMENT_ENVIRONMENT.md`：补版本真源指针 + `playwright install --dry-run` 核对方式。
+- `docs/guides/COLLECTION_AUTHORING_RULES.md`：新增「Browser Source and Version Truth」条款
+  （官方自带 Chromium、不切系统 Chrome/Edge、版本真源指针）。
+- `docs/guides/COLLECTION_TEST_ENVIRONMENT_BASELINE.md` **不动**（legacy 文档，保持历史原貌）。
+
+### 四、实测（2026-12-04，本机）
+
+- Python：playwright 1.65.3 ⇒ chromium-1255 / Chromium 159.0.8154.6
+- Node：playwright 1.65.2 ⇒ chromium-1255 / Chromium 159.0.8154.6
+- 两端 revision 与版本号一致 ⇒ 前后端落在同一套内核。
+
+### 五、回滚
+
+纯版本 pin 改动 ⇒ 回滚 = revert 本节对应提交 + 重新打 tag；
+浏览器二进制由 Playwright 的 GC 自动回收（升级后旧构建不再被引用即被清理）。
+⚠️ 跨大版本升级后，Chromium 打开旧内核写的**账号持久 profile** 可能要求重新登录，
+升级后请逐平台确认登录态。
+
+### 六、本批发现的无关缺陷（**未修**，不在本批范围）
+
+跑前端 smoke（`npm run smoke:playwright`）时 27 条路由全红（`redirectedToLogin: true`、
+控制台 `401 Unauthorized` / `Missing refresh token`）。**这不是本次升级造成的**：
+
+- 对照实验：用**真实登录 cookie**（`POST /api/auth/login` 下发的 httpOnly
+  `access_token` / `refresh_token`）+ Chromium 159 打开同样 3 条路由，
+  标题全部正确（业务概览 / 销售看板v3 / 组件版本管理）⇒ 浏览器与应用链路正常。
+- 根因：`frontend/scripts/playwrightFrontendSmoke.mjs` 只用 `addInitScript` 注入
+  **localStorage**，而应用早已改成 httpOnly cookie 鉴权
+  （`frontend/src/utils/authSession.js` 里 token 直接置空）⇒ 浏览器里没有 cookie
+  ⇒ 刷新接口报 `Missing refresh token` ⇒ 全部跳登录页。旧 Chromium 139/145 下同样会红。
+- 修法方向：鉴权脚本回传登录响应的 `Set-Cookie`，由 smoke 用
+  `context.addCookies(...)` 注入。**按 PRE_LAUNCH_RULES 不把无关修复混进本批**，
+  已记入 `docs/superpowers/plans/STATUS.md` 的进行中批次小节。
+
+### 七、顺带实测到的构建带宽问题（**未修**，不在本批范围）
+
+采集镜像 `Dockerfile.collection` 里的 `playwright install chromium` 从官方 CDN 拉
+约 207 MB 的 Chromium。**本机实测带宽**：
+
+- `cdn.playwright.dev`：**13.7 KB/s** ⇒ 单这一步就要 4 小时以上
+- `cdn.npmmirror.com/binaries/playwright`：**3.67 MB/s** ⇒ 约 1 分钟（快 267 倍）
+
+⇒ 国内自建镜像（CNB 镜像构建、本机验证构建）会卡在浏览器下载上。
+建议给 `Dockerfile.collection` 增加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
+（默认仍指向官方源，国内构建显式传镜像），这是**构建期**参数，不改变镜像内容语义。
+本批未改（会动生产构建路径，需单独拍板）。
+
 ## [v7.43.0] - 2026-12-01 - 订单域 GMV 虚高修复：按「订单身份 + 采集批次」去重
 
 > **口径改动（会影响看板金额）**：订单语义层按「订单身份 + 采集批次」去重 ⇒

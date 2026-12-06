@@ -496,24 +496,30 @@
                   </el-table-column>
                   <el-table-column label="环比" width="74" align="center">
                     <template #default="{ row }">
-                      <div class="change-indicator">
-                        <el-icon
-                          v-if="row.changeType === 'increase'"
-                          class="increase-icon"
-                        >
-                          <ArrowUp />
-                        </el-icon>
-                        <el-icon
-                          v-else-if="row.changeType === 'decrease'"
-                          class="decrease-icon"
-                        >
-                          <ArrowDown />
-                        </el-icon>
-                        <el-icon v-else class="neutral-icon">
-                          <Minus />
-                        </el-icon>
-                        <span :class="row.changeClass">{{ row.change }}</span>
-                      </div>
+                      <el-tooltip
+                        :content="row.changeTooltip || ''"
+                        :disabled="!row.changeTooltip"
+                        placement="top"
+                      >
+                        <div class="change-indicator">
+                          <el-icon
+                            v-if="row.changeType === 'increase'"
+                            class="increase-icon"
+                          >
+                            <ArrowUp />
+                          </el-icon>
+                          <el-icon
+                            v-else-if="row.changeType === 'decrease'"
+                            class="decrease-icon"
+                          >
+                            <ArrowDown />
+                          </el-icon>
+                          <el-icon v-else class="neutral-icon">
+                            <Minus />
+                          </el-icon>
+                          <span :class="row.changeClass">{{ row.change }}</span>
+                        </div>
+                      </el-tooltip>
                     </template>
                   </el-table-column>
                 </el-table>
@@ -633,9 +639,11 @@
                       <span>{{ row.gmv == null ? '--' : formatCurrency(row.gmv) }}</span>
                       <span class="metric-previous-line">
                         <span class="metric-previous">{{ row.gmv_previous == null ? '--' : formatCurrency(row.gmv_previous) }}</span>
-                        <span class="metric-delta" :class="getDeltaClass(row.gmv_change_rate)">
-                          {{ formatChangeRate(row.gmv_change_rate) }}
-                        </span>
+                        <el-tooltip :content="getPeriodChangeTooltip(row, 'gmv', 'money')" placement="top">
+                          <span class="metric-delta" :class="getPeriodChangeClass(row, 'gmv')">
+                            {{ formatPeriodChange(row, 'gmv') }}
+                          </span>
+                        </el-tooltip>
                       </span>
                     </div>
                   </template>
@@ -647,10 +655,15 @@
                         {{ row.profit == null ? '--' : formatCurrency(row.profit) }}
                       </span>
                       <span class="metric-previous-line">
-                        <span class="metric-previous">{{ row.profit_previous == null ? '--' : formatCurrency(row.profit_previous) }}</span>
-                        <span class="metric-delta" :class="getDeltaClass(row.profit_change_rate)">
-                          {{ formatChangeRate(row.profit_change_rate) }}
-                        </span>
+                        <span
+                          class="metric-previous"
+                          :class="{ 'metric-previous--negative': Number(row.profit_previous) < 0 }"
+                        >{{ row.profit_previous == null ? '--' : formatCurrency(row.profit_previous) }}</span>
+                        <el-tooltip :content="getPeriodChangeTooltip(row, 'profit', 'money')" placement="top">
+                          <span class="metric-delta" :class="getPeriodChangeClass(row, 'profit')">
+                            {{ formatPeriodChange(row, 'profit') }}
+                          </span>
+                        </el-tooltip>
                       </span>
                     </div>
                   </template>
@@ -678,7 +691,7 @@
                               : formatPercent(calculateProfitMargin(row.profit_previous, row.gmv_previous))
                           }}
                         </span>
-                        <span class="metric-delta" :class="getDeltaClass(row.profit_margin_change_value)">
+                        <span class="metric-delta" :class="getPointChangeClass(row, 'profit_margin')">
                           {{ formatPointChange(row.profit_margin_change_value) }}
                         </span>
                       </span>
@@ -691,9 +704,11 @@
                       <span>{{ row.order_count == null ? '--' : formatInteger(row.order_count) }}</span>
                       <span class="metric-previous-line">
                         <span class="metric-previous">{{ row.order_count_previous == null ? '--' : formatInteger(row.order_count_previous) }}</span>
-                        <span class="metric-delta" :class="getDeltaClass(row.order_count_change_rate)">
-                          {{ formatChangeRate(row.order_count_change_rate) }}
-                        </span>
+                        <el-tooltip :content="getPeriodChangeTooltip(row, 'order_count', 'integer')" placement="top">
+                          <span class="metric-delta" :class="getPeriodChangeClass(row, 'order_count')">
+                            {{ formatPeriodChange(row, 'order_count') }}
+                          </span>
+                        </el-tooltip>
                       </span>
                     </div>
                   </template>
@@ -714,9 +729,11 @@
                         <span class="metric-previous">
                           {{ row.avg_order_value_previous == null ? '--' : formatCurrency(row.avg_order_value_previous) }}
                         </span>
-                        <span class="metric-delta" :class="getDeltaClass(row.avg_order_value_change_rate)">
-                          {{ formatChangeRate(row.avg_order_value_change_rate) }}
-                        </span>
+                        <el-tooltip :content="getPeriodChangeTooltip(row, 'avg_order_value', 'money')" placement="top">
+                          <span class="metric-delta" :class="getPeriodChangeClass(row, 'avg_order_value')">
+                            {{ formatPeriodChange(row, 'avg_order_value') }}
+                          </span>
+                        </el-tooltip>
                       </span>
                     </div>
                   </template>
@@ -743,7 +760,7 @@
                           <span class="metric-previous">
                             {{ row.achievement_rate_previous == null ? '--' : `${Math.round(row.achievement_rate_previous)}%` }}
                           </span>
-                          <span class="metric-delta" :class="getDeltaClass(row.achievement_rate_change_value)">
+                          <span class="metric-delta" :class="getPointChangeClass(row, 'achievement_rate')">
                             {{ formatPointChange(row.achievement_rate_change_value) }}
                           </span>
                         </span>
@@ -892,9 +909,11 @@
                 <span>{{ formatNumber(row.visitor_count) }}</span>
                 <span class="metric-previous-line">
                   <span class="metric-previous">{{ row.visitor_count_previous == null ? '--' : formatNumber(row.visitor_count_previous) }}</span>
-                  <span class="metric-delta" :class="getDeltaClass(row.visitor_count_change_rate)">
-                    {{ formatChangeRate(row.visitor_count_change_rate) }}
-                  </span>
+                  <el-tooltip :content="getPeriodChangeTooltip(row, 'visitor_count', 'integer')" placement="top">
+                    <span class="metric-delta" :class="getPeriodChangeClass(row, 'visitor_count')">
+                      {{ formatPeriodChange(row, 'visitor_count') }}
+                    </span>
+                  </el-tooltip>
                 </span>
               </div>
             </template>
@@ -911,9 +930,11 @@
                 <span>{{ formatNumber(row.page_views) }}</span>
                 <span class="metric-previous-line">
                   <span class="metric-previous">{{ row.page_views_previous == null ? '--' : formatNumber(row.page_views_previous) }}</span>
-                  <span class="metric-delta" :class="getDeltaClass(row.page_views_change_rate)">
-                    {{ formatChangeRate(row.page_views_change_rate) }}
-                  </span>
+                  <el-tooltip :content="getPeriodChangeTooltip(row, 'page_views', 'integer')" placement="top">
+                    <span class="metric-delta" :class="getPeriodChangeClass(row, 'page_views')">
+                      {{ formatPeriodChange(row, 'page_views') }}
+                    </span>
+                  </el-tooltip>
                 </span>
               </div>
             </template>
@@ -944,7 +965,7 @@
                         : '--'
                     }}
                   </span>
-                  <span class="metric-delta" :class="getDeltaClass(row.uv_conversion_rate_change_value)">
+                  <span class="metric-delta" :class="getPointChangeClass(row, 'uv_conversion_rate')">
                     {{ formatPointChange(row.uv_conversion_rate_change_value) }}
                   </span>
                 </span>
@@ -977,7 +998,7 @@
                         : '--'
                     }}
                   </span>
-                  <span class="metric-delta" :class="getDeltaClass(row.pv_conversion_rate_change_value)">
+                  <span class="metric-delta" :class="getPointChangeClass(row, 'pv_conversion_rate')">
                     {{ formatPointChange(row.pv_conversion_rate_change_value) }}
                   </span>
                 </span>
@@ -2431,75 +2452,94 @@ const operationalExpensesTooltip = computed(() => {
   return `${sourceLabel} 口径：其他经营成本+提成前人力+绩效+提成；提成本身不参与提成计算基数。${warningLabel}`
 })
 
-// 获取变化类型
-const getChangeType = (change) => {
-  if (change === null || change === undefined) return 'neutral'
-  const num = Number(change)
-  if (num > 0) return 'increase'
-  if (num < 0) return 'decrease'
-  return 'neutral'
+// 涨跌方向与图标一律读后端下发的 ``direction``（见下方「环比渲染」）。
+// 原先这里按数值正负判断（getChangeType / getChangeIcon），已随口径改造移除：
+// 负基期时数值符号与真实方向相反，正是 2026-12-06 那次缺陷的成因。
+
+// KPI 卡片的环比：读后端下发的整组字段（rate / direction / state / amount / capped）。
+// ``{field}_change`` 是历史键名（不是 ``_change_rate``）。
+// ``fallbackRate`` 保留改造前对备用载荷形态的回退（``*_obj.change`` / 另一套键名）；
+// 走回退时没有 direction / state，退回按数值符号判断（与旧缓存兜底同一策略）。
+const buildKpiChange = (data, field, fallbackRate = undefined) => {
+  const rate = data?.[`${field}_change`] ?? fallbackRate
+  return {
+    rate,
+    direction: resolveChangeDirection(data?.[`${field}_change_direction`], rate),
+    state: data?.[`${field}_change_state`],
+    amount: data?.[`${field}_change_amount`],
+    capped: data?.[`${field}_change_rate_capped`] === true
+  }
 }
 
-// 获取变化图标
-const getChangeIcon = (change) => {
-  const num = Number(change)
-  if (num > 0) return 'ArrowUp'
-  if (num < 0) return 'ArrowDown'
-  return 'Minus'
-}
-
-const updateKpiCard = (key, value, formatter, change) => {
+const updateKpiCard = (key, value, formatter, change = {}) => {
   const card = kpiData.value.find((item) => item.key === key)
   if (!card) return
   card.value = value != null && value !== '' ? formatter(Number(value)) : '--'
-  card.change = change == null ? '--' : `${Number(change) > 0 ? '+' : ''}${Number(change).toFixed(1)}%`
-  card.changeType = getChangeType(change)
-  card.changeIcon = getChangeIcon(change)
+
+  const stateLabel = CHANGE_STATE_LABELS[change.state]
+  if (stateLabel) {
+    card.change = stateLabel
+  } else if (change.rate == null || Number.isNaN(Number(change.rate))) {
+    card.change = '--'
+  } else if (change.capped) {
+    card.change = `${getDirectionArrow(change.direction)}>999%`
+  } else {
+    const num = Number(change.rate)
+    card.change = `${num > 0 ? '+' : ''}${num.toFixed(1)}%`
+  }
+
+  // 方向只读后端下发的 direction，不看百分比符号。
+  card.changeType =
+    change.direction === 'up' ? 'increase' : change.direction === 'down' ? 'decrease' : 'neutral'
+  card.changeIcon =
+    change.direction === 'up' ? 'ArrowUp' : change.direction === 'down' ? 'ArrowDown' : 'Minus'
 }
 
 const applyKpiCards = (data = {}) => {
-  updateKpiCard('gmv', data.gmv, (n) => formatCurrency(n), data.gmv_change)
-  updateKpiCard('order_count', data.order_count, (n) => formatInteger(n), data.order_count_change)
-  updateKpiCard('impressions', data.impressions, (n) => formatInteger(n), data.impressions_change)
-  updateKpiCard('page_views', data.page_views, (n) => formatInteger(n), data.page_views_change)
-  updateKpiCard('visitor_count', data.visitor_count, (n) => formatInteger(n), data.visitor_count_change)
-  updateKpiCard('visit_rate', data.visit_rate, (n) => `${n.toFixed(2)}%`, data.visit_rate_change)
-  updateKpiCard('browse_depth', data.browse_depth, (n) => n.toFixed(2), data.browse_depth_change)
+  updateKpiCard('gmv', data.gmv, (n) => formatCurrency(n), buildKpiChange(data, 'gmv'))
+  updateKpiCard('order_count', data.order_count, (n) => formatInteger(n), buildKpiChange(data, 'order_count'))
+  updateKpiCard('impressions', data.impressions, (n) => formatInteger(n), buildKpiChange(data, 'impressions'))
+  updateKpiCard('page_views', data.page_views, (n) => formatInteger(n), buildKpiChange(data, 'page_views'))
+  updateKpiCard('visitor_count', data.visitor_count, (n) => formatInteger(n), buildKpiChange(data, 'visitor_count'))
+  updateKpiCard('visit_rate', data.visit_rate, (n) => `${n.toFixed(2)}%`, buildKpiChange(data, 'visit_rate'))
+  updateKpiCard('browse_depth', data.browse_depth, (n) => n.toFixed(2), buildKpiChange(data, 'browse_depth'))
   updateKpiCard(
     'uv_conversion_rate',
     data.uv_conversion_rate ?? data.conversion_rate,
     (n) => `${n.toFixed(2)}%`,
-    data.uv_conversion_rate_change ?? data.conversion_rate_change
+    data.uv_conversion_rate != null
+      ? buildKpiChange(data, 'uv_conversion_rate')
+      : buildKpiChange(data, 'conversion_rate')
   )
   updateKpiCard(
     'pv_conversion_rate',
     data.pv_conversion_rate,
     (n) => `${n.toFixed(2)}%`,
-    data.pv_conversion_rate_change
+    buildKpiChange(data, 'pv_conversion_rate')
   )
   updateKpiCard(
     'exposure_order_rate',
     data.exposure_order_rate,
     (n) => `${n.toFixed(2)}%`,
-    data.exposure_order_rate_change
+    buildKpiChange(data, 'exposure_order_rate')
   )
   updateKpiCard(
     'avg_order_value',
     data.avg_order_value ?? data.average_order_value?.current,
     (n) => formatCurrency(n),
-    data.avg_order_value_change
+    buildKpiChange(data, 'avg_order_value', data.average_order_value?.change)
   )
   updateKpiCard(
     'attach_rate',
     data.attach_rate ?? data.attach_rate_obj?.current,
     (n) => n.toFixed(2),
-    data.attach_rate_change ?? data.attach_rate_obj?.change
+    buildKpiChange(data, 'attach_rate', data.attach_rate_obj?.change)
   )
   updateKpiCard(
     'labor_efficiency',
     data.labor_efficiency ?? data.labor_efficiency_obj?.current,
     (n) => formatCurrency(n),
-    data.labor_efficiency_change ?? data.labor_efficiency_obj?.change
+    buildKpiChange(data, 'labor_efficiency', data.labor_efficiency_obj?.change)
   )
 }
 
@@ -2582,9 +2622,136 @@ const formatPointChange = (value, decimals = 2) => {
   return `${numericValue.toFixed(decimals)}pp`
 }
 
-const getDeltaClass = (value) => {
-  if (value == null || Number.isNaN(Number(value)) || Number(value) === 0) return 'metric-delta--neutral'
-  return Number(value) > 0 ? 'metric-delta--positive' : 'metric-delta--negative'
+// 原先的 getDeltaClass（按数值正负决定红绿）已移除：方向一律读后端下发的
+// ``direction``。负基期时数值符号与真实方向相反，按符号上色就是错的。
+
+// ── 环比渲染 ──────────────────────────────────────────────────────────
+// 口径唯一真源：backend/services/period_change_caliber.py
+// 前端**只渲染**后端下发的 direction / state / rate / amount / rate_capped：
+// 不自己判定涨跌，也不自己解释负基期（那是后端口径的职责）。
+const CHANGE_STATE_LABELS = {
+  turnaround: '扭亏为盈',
+  loss_expanded: '亏损扩大',
+  loss_narrowed: '亏损收窄',
+  loss_flat: '亏损持平'
+}
+
+const CHANGE_DIRECTIONS = ['up', 'down', 'flat', 'none']
+
+// ⚠️ 兼容兜底，**不是**口径：看板接口有 180 秒缓存，另有 24 小时的
+// 「上次成功快照」降级兜底 ⇒ 发版后仍可能收到没有 direction 字段的旧结构。
+// 此时退回按数值符号判断，行为与改造前一致；口径本身仍然只在后端。
+const resolveChangeDirection = (direction, fallbackValue) => {
+  if (CHANGE_DIRECTIONS.includes(direction)) return direction
+  if (fallbackValue == null || Number.isNaN(Number(fallbackValue))) return 'none'
+  const num = Number(fallbackValue)
+  if (num > 0) return 'up'
+  if (num < 0) return 'down'
+  return 'flat'
+}
+
+const getDirectionClass = (direction) => {
+  if (direction === 'up') return 'metric-delta--positive'
+  if (direction === 'down') return 'metric-delta--negative'
+  return 'metric-delta--neutral'
+}
+
+const getDirectionArrow = (direction) => {
+  if (direction === 'up') return '↑'
+  if (direction === 'down') return '↓'
+  return ''
+}
+
+// 从一行数据里取出某个指标的环比字段（后端下发）。
+const pickPeriodChange = (row, field) => ({
+  rate: row?.[`${field}_change_rate`],
+  direction: resolveChangeDirection(row?.[`${field}_change_direction`], row?.[`${field}_change_rate`]),
+  state: row?.[`${field}_change_state`],
+  amount: row?.[`${field}_change_amount`],
+  capped: row?.[`${field}_change_rate_capped`] === true
+})
+
+const getPeriodChangeClass = (row, field) => getDirectionClass(pickPeriodChange(row, field).direction)
+
+const formatPeriodChangeText = (change, decimals = 2) => {
+  const stateLabel = CHANGE_STATE_LABELS[change.state]
+  if (stateLabel) return stateLabel
+  if (change.rate == null || Number.isNaN(Number(change.rate))) return '--'
+  if (change.capped) return `${getDirectionArrow(change.direction)}>999%`
+  return formatChangeRate(change.rate, decimals)
+}
+
+const formatPeriodChange = (row, field, decimals = 2) =>
+  formatPeriodChangeText(pickPeriodChange(row, field), decimals)
+
+const formatChangeAmount = (amount, kind = 'money') => {
+  if (amount == null || Number.isNaN(Number(amount))) return null
+  const num = Number(amount)
+  const sign = num > 0 ? '+' : num < 0 ? '-' : ''
+  const abs = Math.abs(num)
+  if (kind === 'integer') return `${sign}${formatInteger(abs)}`
+  if (kind === 'number') return `${sign}${formatNumber(abs)}`
+  return `${sign}${formatCurrency(abs)}`
+}
+
+const getPeriodChangeTooltip = (row, field, kind = 'money') => {
+  const change = pickPeriodChange(row, field)
+  if (change.state === 'no_baseline') return '上期没有可比基期，不计算环比'
+  const lines = []
+  const stateLabel = CHANGE_STATE_LABELS[change.state]
+  if (stateLabel) lines.push(`上期为负，不给百分比：${stateLabel}`)
+  const amountText = formatChangeAmount(change.amount, kind)
+  if (amountText) lines.push(`本期较上期 ${amountText}`)
+  if (change.capped) lines.push('变化幅度超过 999%，不展示具体数字')
+  return lines.join('；')
+}
+
+// 百分点变化（利润率 / 达成率 / 转化率）：差值本身不需要负基期特殊处理，
+// 但方向仍然读后端下发的字段。
+const pickPointChange = (row, field) => ({
+  value: row?.[`${field}_change_value`],
+  direction: resolveChangeDirection(row?.[`${field}_change_direction`], row?.[`${field}_change_value`])
+})
+
+const getPointChangeClass = (row, field) => getDirectionClass(pickPointChange(row, field).direction)
+
+// 数据对比模块：后端把环比放在 ``change``（历史键名）+ ``{name}_change_*``。
+const buildComparisonChange = (metric, name) => ({
+  rate: metric?.change,
+  direction: resolveChangeDirection(metric?.[`${name}_change_direction`], metric?.change),
+  state: metric?.[`${name}_change_state`],
+  amount: metric?.[`${name}_change_amount`],
+  capped: metric?.[`${name}_change_rate_capped`] === true
+})
+
+const comparisonChangeText = (metric, name) => {
+  const change = buildComparisonChange(metric, name)
+  const stateLabel = CHANGE_STATE_LABELS[change.state]
+  if (stateLabel) return stateLabel
+  if (change.rate == null || Number.isNaN(Number(change.rate))) return '--'
+  if (change.capped) return `${getDirectionArrow(change.direction)}>999%`
+  const num = Number(change.rate)
+  return `${num > 0 ? '+' : ''}${num.toFixed(2)}%`
+}
+
+// 方向只读后端下发的 direction；``change_type`` 是后端为兼容旧契约补的同义词。
+const comparisonChangeType = (metric, name) => {
+  const { direction } = buildComparisonChange(metric, name)
+  if (direction === 'up') return 'increase'
+  if (direction === 'down') return 'decrease'
+  return 'neutral'
+}
+
+const comparisonChangeTooltip = (metric, name, kind = 'money') => {
+  const change = buildComparisonChange(metric, name)
+  if (change.state === 'no_baseline') return '上期没有可比基期，不计算环比'
+  const lines = []
+  const stateLabel = CHANGE_STATE_LABELS[change.state]
+  if (stateLabel) lines.push(`上期为负，不给百分比：${stateLabel}`)
+  const amountText = formatChangeAmount(change.amount, kind)
+  if (amountText) lines.push(`本期较上期 ${amountText}`)
+  if (change.capped) lines.push('变化幅度超过 999%，不展示具体数字')
+  return lines.join('；')
 }
 
 // 核心KPI 筛选变化时刷新所有依赖平台口径的模块
@@ -2694,12 +2861,6 @@ const updateComparisonTable = () => {
       ? data.metrics
       : {}
 
-  // 环比百分比安全格式化（null/NaN 显示 --，避免 .toFixed 报错）
-  const safeChangePct = (v) => {
-    if (v == null || Number.isNaN(Number(v))) return '--'
-    const n = Number(v)
-    return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
-  }
   // 数值安全格式化后 toFixed（null/NaN 显示 --）
   const safeToFixed = (v, decimals = 2) =>
     v != null && !Number.isNaN(Number(v)) ? Number(v).toFixed(decimals) : '--'
@@ -2718,9 +2879,10 @@ const updateComparisonTable = () => {
       salesAmount.average !== undefined && salesAmount.average !== null
         ? formatNumber(salesAmount.average)
         : '--',
-    change: safeChangePct(salesAmount.change),
-    changeType: salesAmount.change_type || 'neutral',
-    changeClass: salesAmount.change_type || 'neutral',
+    change: comparisonChangeText(salesAmount, 'sales_amount'),
+    changeType: comparisonChangeType(salesAmount, 'sales_amount'),
+    changeClass: comparisonChangeType(salesAmount, 'sales_amount'),
+    changeTooltip: comparisonChangeTooltip(salesAmount, 'sales_amount', 'money'),
     todayClass: ''
   })
 
@@ -2732,9 +2894,10 @@ const updateComparisonTable = () => {
     yesterday:
       salesQty.yesterday != null ? formatInteger(salesQty.yesterday) : '--',
     average: salesQty.average != null ? formatInteger(salesQty.average) : '--',
-    change: safeChangePct(salesQty.change),
-    changeType: salesQty.change_type || 'neutral',
-    changeClass: salesQty.change_type || 'neutral',
+    change: comparisonChangeText(salesQty, 'sales_quantity'),
+    changeType: comparisonChangeType(salesQty, 'sales_quantity'),
+    changeClass: comparisonChangeType(salesQty, 'sales_quantity'),
+    changeTooltip: comparisonChangeTooltip(salesQty, 'sales_quantity', 'integer'),
     todayClass: ''
   })
 
@@ -2745,9 +2908,10 @@ const updateComparisonTable = () => {
     today: traffic.today != null ? formatInteger(traffic.today) : '--',
     yesterday: traffic.yesterday != null ? formatInteger(traffic.yesterday) : '--',
     average: traffic.average != null ? formatInteger(traffic.average) : '--',
-    change: safeChangePct(traffic.change),
-    changeType: traffic.change_type || 'neutral',
-    changeClass: traffic.change_type || 'neutral',
+    change: comparisonChangeText(traffic, 'traffic'),
+    changeType: comparisonChangeType(traffic, 'traffic'),
+    changeClass: comparisonChangeType(traffic, 'traffic'),
+    changeTooltip: comparisonChangeTooltip(traffic, 'traffic', 'integer'),
     todayClass: ''
   })
 
@@ -2761,9 +2925,10 @@ const updateComparisonTable = () => {
     today: pct(conversionToday),
     yesterday: pct(conversion.yesterday),
     average: pct(conversionAvg),
-    change: safeChangePct(conversion.change),
-    changeType: conversion.change_type || 'neutral',
-    changeClass: conversion.change_type || 'neutral',
+    change: comparisonChangeText(conversion, 'conversion_rate'),
+    changeType: comparisonChangeType(conversion, 'conversion_rate'),
+    changeClass: comparisonChangeType(conversion, 'conversion_rate'),
+    changeTooltip: comparisonChangeTooltip(conversion, 'conversion_rate', 'number'),
     todayClass: conversionToday > conversionAvg ? 'highlight-positive' : ''
   })
 
@@ -2776,9 +2941,10 @@ const updateComparisonTable = () => {
     today: aovToday != null ? formatInteger(aovToday) : '--',
     yesterday: aov.yesterday != null ? formatInteger(aov.yesterday) : '--',
     average: aovAvg != null ? formatInteger(aovAvg) : '--',
-    change: safeChangePct(aov.change),
-    changeType: aov.change_type || 'neutral',
-    changeClass: aov.change_type || 'neutral',
+    change: comparisonChangeText(aov, 'avg_order_value'),
+    changeType: comparisonChangeType(aov, 'avg_order_value'),
+    changeClass: comparisonChangeType(aov, 'avg_order_value'),
+    changeTooltip: comparisonChangeTooltip(aov, 'avg_order_value', 'money'),
     todayClass: aovToday > aovAvg ? 'highlight-positive' : ''
   })
 
@@ -2791,9 +2957,10 @@ const updateComparisonTable = () => {
     today: safeToFixed(attachToday),
     yesterday: safeToFixed(attach.yesterday),
     average: safeToFixed(attachAvg),
-    change: safeChangePct(attach.change),
-    changeType: attach.change_type || 'neutral',
-    changeClass: attach.change_type || 'neutral',
+    change: comparisonChangeText(attach, 'attach_rate'),
+    changeType: comparisonChangeType(attach, 'attach_rate'),
+    changeClass: comparisonChangeType(attach, 'attach_rate'),
+    changeTooltip: comparisonChangeTooltip(attach, 'attach_rate', 'number'),
     todayClass: attachToday > attachAvg ? 'highlight-positive' : ''
   })
 
@@ -2804,9 +2971,10 @@ const updateComparisonTable = () => {
     today: profit.today != null ? formatNumber(profit.today) : '--',
     yesterday: profit.yesterday != null ? formatNumber(profit.yesterday) : '--',
     average: profit.average != null ? formatNumber(profit.average) : '--',
-    change: safeChangePct(profit.change),
-    changeType: profit.change_type || 'neutral',
-    changeClass: profit.change_type || 'neutral',
+    change: comparisonChangeText(profit, 'profit'),
+    changeType: comparisonChangeType(profit, 'profit'),
+    changeClass: comparisonChangeType(profit, 'profit'),
+    changeTooltip: comparisonChangeTooltip(profit, 'profit', 'money'),
     todayClass: ''
   })
 
@@ -2888,7 +3056,28 @@ const loadShopRacingData = async () => {
           profit_margin_change_value: toNullableNumber(row.profit_margin_change_value),
           order_count_change_rate: toNullableNumber(row.order_count_change_rate),
           avg_order_value_change_rate: toNullableNumber(row.avg_order_value_change_rate),
-          achievement_rate_change_value: toNullableNumber(row.achievement_rate_change_value)
+          achievement_rate_change_value: toNullableNumber(row.achievement_rate_change_value),
+          // 环比口径字段（方向 / 状态 / 绝对额 / 封顶标记）—— 口径真源在
+          // backend/services/period_change_caliber.py，前端只透传。
+          // 上面有 ``...row`` 展开兜底，这里仍显式列出，避免以后有人删掉展开时静默丢字段。
+          gmv_change_direction: row.gmv_change_direction ?? null,
+          gmv_change_state: row.gmv_change_state ?? null,
+          gmv_change_amount: toNullableNumber(row.gmv_change_amount),
+          gmv_change_rate_capped: row.gmv_change_rate_capped ?? false,
+          profit_change_direction: row.profit_change_direction ?? null,
+          profit_change_state: row.profit_change_state ?? null,
+          profit_change_amount: toNullableNumber(row.profit_change_amount),
+          profit_change_rate_capped: row.profit_change_rate_capped ?? false,
+          order_count_change_direction: row.order_count_change_direction ?? null,
+          order_count_change_state: row.order_count_change_state ?? null,
+          order_count_change_amount: toNullableNumber(row.order_count_change_amount),
+          order_count_change_rate_capped: row.order_count_change_rate_capped ?? false,
+          avg_order_value_change_direction: row.avg_order_value_change_direction ?? null,
+          avg_order_value_change_state: row.avg_order_value_change_state ?? null,
+          avg_order_value_change_amount: toNullableNumber(row.avg_order_value_change_amount),
+          avg_order_value_change_rate_capped: row.avg_order_value_change_rate_capped ?? false,
+          profit_margin_change_direction: row.profit_margin_change_direction ?? null,
+          achievement_rate_change_direction: row.achievement_rate_change_direction ?? null
         }
       })
     } else {
@@ -3038,6 +3227,19 @@ const loadTrafficRanking = async () => {
         page_views_change_rate: row.page_views_change_rate ?? row.pv_change_rate ?? null,
         uv_conversion_rate_change_value: row.uv_conversion_rate_change_value ?? null,
         pv_conversion_rate_change_value: row.pv_conversion_rate_change_value ?? null,
+        // 环比口径字段（方向 / 状态 / 绝对额 / 封顶标记）—— 口径真源在
+        // backend/services/period_change_caliber.py，前端只透传。
+        // ⚠️ 必须显式列出：这里没有 ``...row`` 展开，漏一个字段页面就拿不到。
+        visitor_count_change_direction: row.visitor_count_change_direction ?? null,
+        visitor_count_change_state: row.visitor_count_change_state ?? null,
+        visitor_count_change_amount: row.visitor_count_change_amount ?? null,
+        visitor_count_change_rate_capped: row.visitor_count_change_rate_capped ?? false,
+        page_views_change_direction: row.page_views_change_direction ?? null,
+        page_views_change_state: row.page_views_change_state ?? null,
+        page_views_change_amount: row.page_views_change_amount ?? null,
+        page_views_change_rate_capped: row.page_views_change_rate_capped ?? false,
+        uv_conversion_rate_change_direction: row.uv_conversion_rate_change_direction ?? null,
+        pv_conversion_rate_change_direction: row.pv_conversion_rate_change_direction ?? null,
         compare_visitor_count: row.compare_visitor_count ?? row.compare_unique_visitors ?? null,
         compare_page_views: row.compare_page_views ?? null
       }

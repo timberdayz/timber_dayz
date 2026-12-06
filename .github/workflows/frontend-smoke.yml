@@ -66,6 +66,14 @@ jobs:
         working-directory: frontend
         run: npx playwright install --with-deps chromium
 
+      - name: Verify Playwright version SSOT (both clients)
+        run: |
+          # 这个 job 同时装了两侧客户端（Python 走 requirements.lock.txt，Node 走
+          # npm ci）⇒ 这里可以静态比对两端内置的 Chromium 构建是否同一个 revision。
+          # Chromium 版本没有独立真源（由 Playwright 版本派生），"前后端同一套内核"
+          # 只能靠比对两个客户端实际内置的 browsers.json。
+          python scripts/verify_playwright_version_ssot.py --require-parity
+
       - name: Start backend
         run: |
           nohup python -m uvicorn backend.main:app --host 127.0.0.1 --port 8001 > backend-smoke.log 2>&1 &

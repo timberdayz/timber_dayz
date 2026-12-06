@@ -46,6 +46,14 @@ For agent handoff, prefer Markdown and image artifacts:
 - Do not rewrite an entire platform component when a narrow helper or selector fix is enough.
 - Do not place new canonical components in root-level `collectors/`.
 
+## Browser Source and Version Truth
+
+- Use Playwright's official bundled Chromium. Do not switch to a system-installed Chrome / Edge through `channel` or `executable_path`.
+- Enforcement point: `modules/apps/collection_center/browser_config_helper.py` (`enforce_official_playwright_browser()`) strips `channel` / `executable_path` / `executablePath` / `browser` from launch arguments at runtime. Guard: `backend/tests/test_browser_config_helper.py`.
+- Version truth: Python side -> `requirements.lock.txt`, Node side -> `frontend/package-lock.json`. The Chromium version is derived from those pins, so it must not be written into rule documents; compare it with `playwright install --dry-run` when verifying that environments agree.
+- One pin, everything else derived: CI workflows, Dockerfiles and documents must not carry a second Playwright version literal. `scripts/verify_playwright_version_ssot.py` fails the build when one appears.
+- When a Playwright version is upgraded, install the matching browser binaries in the same batch (`playwright install chromium`); otherwise the pinned version and the installed browser drift apart.
+
 ## Legacy References
 
 - `docs/guides/PWCLI_AGENT_COLLECTION_SOP.md` is legacy long-form material and currently contains encoding damage. Do not use it as the first rule source.

@@ -73,9 +73,10 @@ RUN pip install --upgrade pip && \
     pip install -r requirements.lock.txt
 
 # 下载Playwright浏览器
-# [FIX v7.12.9] playwright 已在 requirements.lock.txt 里钉死为 1.64.1；
-# 这里不再单独 `pip install playwright`（那会拉最新版本，导致采集镜像的
-# playwright 与后端镜像不一致而漂移）。
+# playwright 的版本由 requirements.lock.txt 唯一决定，这里不重复声明版本
+# （多写一份就会多出一处会过期的副本）。浏览器二进制随该版本派生，
+# 因此也不需要单独 `pip install playwright`——那会拉最新版本，导致采集镜像的
+# playwright 与后端镜像不一致而漂移。
 RUN playwright install chromium && \
     playwright install-deps chromium
 

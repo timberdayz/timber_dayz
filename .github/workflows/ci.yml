@@ -122,11 +122,18 @@ jobs:
 
       - name: Install Playwright browsers
         run: |
-          # [FIX v7.12.9] 钉死版本，与 requirements.lock.txt 保持一致，
-          # 避免 CI 的 playwright 与生产镜像漂移。
-          pip install "playwright==1.64.1" || echo "Playwright installation failed, continuing..."
+          # 版本真源只有 requirements.lock.txt（上面的依赖安装步骤已随 lock 装好），
+          # 这里不再重复声明版本：多写一份版本号就多一个能独立漂移的来源，
+          # CI 与生产镜像因此可能出现两套 Chromium。
           playwright install chromium || echo "Chromium installation failed, continuing..."
         continue-on-error: true
+
+      - name: Verify Playwright version SSOT
+        run: |
+          # 一个 pin、其余派生：锁文件是唯一真相源，CI / Docker / 文档里都不许再写
+          # 第二个 playwright 版本号。出现影子真源 = 构建失败，而不是等某天发现
+          # CI 与生产镜像落在不同的 Chromium 内核上。
+          python scripts/verify_playwright_version_ssot.py
 
       - name: Detect changed Python files
         id: changed-python
@@ -358,6 +365,7 @@ jobs:
             tests/test_db_schema_contract.py \
             tests/test_release_observability_contract.py \
             tests/test_git_mirror_sync_script.py \
+            tests/test_playwright_version_ssot_guard.py \
             tests/test_cloud_b_class_sync_e2e_contract.py \
             tests/test_collection_resume_api.py \
             tests/e2e/test_shopee_collection.py \
@@ -428,6 +436,9 @@ jobs:
             tests/test_ci_frontend_quality_gate_contract.py \
             tests/test_access_permission_roles_untouched_contract.py \
             backend/tests/test_monthly_cost_task_retired.py \
+            backend/tests/test_period_change_caliber.py \
+            backend/tests/test_period_change_single_source.py \
+            backend/tests/test_period_change_wiring.py \
             # ⚠️ 2026-11-21：上面 6 个文件是「提成与绩效工资口径归一」批次的守护。
             #   口径归一后，每个数字必须只有一个真源：
             #     backend/services/commission_caliber.py（提成 / 绩效工资公式唯一实现处）
@@ -455,6 +466,15 @@ jobs:
             # （2026-11-20 实测，CI run 44580189720）。
             # ⇒ 契约断言放在**纯同步**的 test_hr_lifecycle_contract.py 里（已进本清单），
             #    异步用例留在原文件，由「本次改动到的测试文件」通道 + 全量回归覆盖。
+            # ⚠️ 2026-12-06：再补 2 个「业务概览环比口径」守护（纯同步、纯源码、不碰数据库）：
+            #   唯一真源 = backend/services/period_change_caliber.py
+            #     test_period_change_caliber.py       —— 纯函数：负基期不给百分比、方向只看大小关系
+            #     test_period_change_single_source.py —— 源码扫描：真源之外不许再出现环比除法
+            #     test_period_change_wiring.py        —— 接线：4 个调用点确实下发了口径字段与前端契约键名
+            #   为什么要守护：旧实现直接 `(本期 - 上期) / 上期`，上期为负时方向整体反转
+            #   （扭亏为盈被显示成「下降 126.52%」）。口径漂回去时只有真正执行过的断言能拦住。
+            #   前端侧另有 frontend/tests/businessOverviewPeriodChange.test.mjs，
+            #   由 frontend-guard job 的 `node --test "tests/**/*.test.mjs"` 全量覆盖，无需在此列。
 
       - name: Run performance regression entry
         if: matrix.python-version == '3.11'

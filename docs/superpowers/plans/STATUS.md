@@ -33,6 +33,12 @@
 - 店铺账号密码轮换 —— Walter 决定**不轮换**；`git filter-repo` 历史清理 —— 按约定**不做**（会作废全部已发布 tag，含 `v7.24.0`）⇒ 均关闭。
 - `CHANGELOG.md:952`「新增三个 CI 坑」标题笔误 —— 已在本文件修正标题（**已发布的 CHANGELOG 不改**）⇒ 关闭。
 
+## 进行中的批次：Playwright / Chromium 版本统一升级（2026-12-04）
+
+- 计划：`docs/superpowers/plans/2026-12-04-playwright-chromium-unified-upgrade.md`；范围：Python 1.65.3 + Node 1.65.2 绑定同一 Chromium 构建，删除 `ci.yml` 里的影子版本真源
+- 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
+- 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
+
 ## 最新发布：v7.43.0（2026-12-01）
 
 - **订单域 GMV 虚高修复：按「订单身份 + 采集批次」去重**（口径改动，看板金额会降 32.7%）

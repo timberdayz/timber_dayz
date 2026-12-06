@@ -21,6 +21,10 @@ This file is the agent-facing baseline for local development environment assumpt
 - Redis: use Docker; local host port convention is `16379`, container port is `6379`.
 - Celery: use Docker for Worker and Beat when background jobs are required.
 - Playwright: required for collection authoring, page exploration, snapshots, screenshots, and component testing.
+- Playwright version truth: the Python side is pinned in `requirements.lock.txt` (the production single source of truth), the Node side is pinned in `frontend/package-lock.json`. The Chromium binaries are derived from those pins, so **do not write a Chromium version into rule documents**.
+- Cross-environment consistency check: run `python -m playwright install --dry-run` and `npx playwright install --dry-run` (inside `frontend/`); the `chromium` revision and version reported by both clients must be identical.
+- Guard: `python scripts/verify_playwright_version_ssot.py` fails the build when a second (shadow) Playwright version literal appears. In the `frontend-smoke` job it runs with `--require-parity`, which additionally compares the `browsers.json` metadata embedded in both clients.
+- When a Playwright version is upgraded, install the matching browser binaries in the same batch (`playwright install chromium`); otherwise the pinned version and the installed browser drift apart.
 
 ## Local Runtime Topology
 

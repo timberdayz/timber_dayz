@@ -44,3 +44,5 @@
 | performance_salary_amount | stable | yes | 绩效工资 = 绩效包金额 × 绩效分数档位系数；**纯个人**，与店铺排名无关 | finance |
 | performance_score_coefficient | stable | yes | 绩效分数档位系数（≥90→1.2 / ≥80→1.0 / ≥70→0.9 / ≥60→0.8 / <60→0.5）；只影响绩效工资 | finance |
 | ranking_coefficient | stable | yes | 赛马评级系数（店铺名次档位）；**不参与任何金额**，只做考核、预警与展示 | finance |
+| period_change_rate | stable | yes | 环比变化率；**上期 ≤ 0 不给百分比**，只给状态结论与绝对额；真源 `backend/services/period_change_caliber.py` | data |
+| point_change | stable | yes | 百分点变化（比率型指标用）；任何基期下都成立，无需负基期特殊处理 | data |
