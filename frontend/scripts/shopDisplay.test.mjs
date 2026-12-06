@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   buildShopAccountLookup,
+  buildShopOptionLabel,
   createDisplayMeta,
   decorateShopEntity,
   resolveShopDisplay
@@ -102,6 +103,25 @@ test('decorateShopEntity 保留装饰前的原始店名', () => {
   assert.equal(decorated.display_name, 'XHKJ11_SG')
   assert.equal(decorated.raw_shop_name, 'xhkj11.sg')
   assert.equal(decorated.shop_name, 'XHKJ11_SG')
+})
+
+test('选中态展示串：主名 · 副显', () => {
+  const meta = createDisplayMeta(ACCOUNTS[0])
+  assert.equal(buildShopOptionLabel(meta), 'XHKJ11_SG · xhkj11.sg')
+})
+
+test('选中态展示串：副显为空或与主名相同时不重复拼接', () => {
+  assert.equal(buildShopOptionLabel({ display_name: 'XHKJ11_SG', secondary_name: '' }), 'XHKJ11_SG')
+  assert.equal(
+    buildShopOptionLabel({ display_name: 'XHKJ11_SG', secondary_name: 'XHKJ11_SG' }),
+    'XHKJ11_SG'
+  )
+})
+
+test('选中态展示串：未装饰的实体退回 shop_name / option_label', () => {
+  assert.equal(buildShopOptionLabel({ option_label: 'A_SG', secondary_name: 'a.sg' }), 'A_SG · a.sg')
+  assert.equal(buildShopOptionLabel({ shop_name: 'xhkj11.sg' }), 'xhkj11.sg')
+  assert.equal(buildShopOptionLabel({}), '')
 })
 
 test('重复装饰不会让原始店名被显示名顶替', () => {

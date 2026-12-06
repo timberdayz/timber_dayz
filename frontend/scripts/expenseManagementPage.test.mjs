@@ -21,10 +21,10 @@ test('店铺集合拆成全部与在营两组', () => {
   assert.ok(pageSource.includes('allShops'))
 })
 
-test('月度表格支持平台分段与租户维度', () => {
+test('月度表格支持平台分段与主账号维度', () => {
   assert.ok(pageSource.includes('platformScope'))
   assert.ok(pageSource.includes('main_account_id'))
-  assert.ok(pageSource.includes('租户'))
+  assert.ok(pageSource.includes('主账号'))
 })
 
 test('已停用店铺有明确标注', () => {
@@ -41,7 +41,7 @@ test('快速拆分提供范围选择且只覆盖目标集合', () => {
   assert.ok(pageSource.includes('quickSplitScope'))
   assert.ok(pageSource.includes('仅 Shopee'))
   assert.ok(pageSource.includes('仅 TikTok'))
-  assert.ok(pageSource.includes('按租户'))
+  assert.ok(pageSource.includes('按主账号'))
   assert.ok(
     pageSource.includes('resolveQuickSplitTargets'),
     '必须用 view-model 解析目标集合'
@@ -255,7 +255,7 @@ test('行内控件统一 small 尺寸', () => {
   assert.ok(smallCount >= 15, `size="small" 至少 15 处，实际 ${smallCount}`)
 })
 
-test('店铺列压成一行：下拉 + 租户 + 状态标签横排', () => {
+test('店铺列：下拉占满剩余宽度 + 状态标签不可压缩；主账号独立成列', () => {
   assert.ok(pageSource.includes('class="shop-cell-main"'), '店铺列必须有横排容器')
   assert.ok(
     /\.shop-cell-main\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center[^}]*gap:\s*6px/.test(
@@ -263,16 +263,47 @@ test('店铺列压成一行：下拉 + 租户 + 状态标签横排', () => {
     ),
     '横排容器必须是 flex + 居中 + 6px 间隙'
   )
+  // 下拉曾被钉死 96px：内部编号（XHKJ11_SG）必然截断成「ZEWEI_T…」
   assert.ok(
-    /\.shop-cell-tenant\s*\{[^}]*white-space:\s*nowrap[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/.test(
-      pageSource
-    ),
-    '租户文字必须单行省略'
+    /\.shop-cell-select\s*\{[^}]*flex:\s*1\s+1\s+auto/.test(pageSource),
+    '店铺下拉必须 flex: 1 1 auto 吃掉剩余宽度'
   )
-  // 口径不变：租户副标题仍在
-  assert.ok(pageSource.includes('租户：'), '租户信息不能丢')
+  assert.ok(
+    !/\.shop-cell-select\s*\{[^}]*width:\s*\d+px/.test(pageSource),
+    '店铺下拉不得再写死 px 宽度'
+  )
+  // 警示类标签不能压缩、也不能挪进 tooltip（MODERN_UI_DESIGN_SPEC 密度规则 3）
+  assert.ok(
+    /\.shop-cell-main\s+:deep\(\.el-tag\)\s*\{[^}]*flex:\s*0\s+0\s+auto/.test(pageSource),
+    '状态标签必须 flex: 0 0 auto（不可压缩）'
+  )
+  // 主账号从店铺列拆出来独立成列，超长可悬停
+  assert.ok(pageSource.includes('label="主账号"'), '主账号必须独立成列')
+  assert.ok(
+    /label="主账号"[\s\S]{0,160}show-overflow-tooltip/.test(pageSource),
+    '主账号列必须开 show-overflow-tooltip'
+  )
+  assert.ok(
+    pageSource.includes('row.main_account_name || row.main_account_id'),
+    '主账号列必须能回退到 main_account_id'
+  )
   // 孤儿行的原始店铺 ID 不能丢
   assert.ok(pageSource.includes('原始店铺ID'), '孤儿行的原始店铺ID 不能丢')
+})
+
+test('店铺下拉选中态显示「内部编号 · 店名」，不再只剩主名', () => {
+  assert.ok(
+    pageSource.includes('buildShopOptionLabel'),
+    '必须用显示名 SSOT 的选中态展示串（shopDisplay.js）'
+  )
+  assert.ok(
+    !pageSource.includes(':label="shop.option_label || shop.shop_name"'),
+    '不得再用只有主名的 option_label 当选中态'
+  )
+})
+
+test('术语统一：页面不得再出现「租户」', () => {
+  assert.ok(!pageSource.includes('租户'), '全站统一叫「主账号」，页面不得再出现「租户」')
 })
 
 test('两张表的列宽收紧（横向不留大片空白）', () => {
@@ -289,8 +320,9 @@ test('两张表的列宽收紧（横向不留大片空白）', () => {
   const monthlyWidths = widthsOf(tableBlock(':data="visibleMonthlyRows"'))
   const shopWidths = widthsOf(tableBlock(':data="shopTableData"'))
 
-  assert.ok(monthlyWidths.length >= 10, '月度表应当有 10 列')
+  assert.ok(monthlyWidths.length >= 11, '月度表应当有 11 列（店铺 / 主账号 / 6 项金额 / 合计 / 状态 / 操作）')
   assert.ok(shopWidths.length >= 10, '按店铺表应当有 10 列')
+  assert.ok(monthlyWidths.includes(160), '月度表必须有主账号列（160）')
 
   const monthlyTotal = monthlyWidths.reduce((sum, width) => sum + width, 0)
   const shopTotal = shopWidths.reduce((sum, width) => sum + width, 0)

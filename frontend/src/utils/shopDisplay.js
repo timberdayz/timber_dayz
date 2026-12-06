@@ -89,6 +89,26 @@ export function createDisplayMeta(source = {}) {
   }
 }
 
+/**
+ * 下拉「选中态」展示串：主名 · 副显（如 `XHKJ11_SG · xhkj11.sg`）。
+ *
+ * 为什么需要它
+ * ------------
+ * `option_label` 只有主名，而主名优先是 internal_code —— 单看内部编号认不出
+ * 是哪家店。下拉面板里本来就用两行显示「主名 + 副显」，选中后却只剩主名，
+ * 两处不一致；列宽够时应当把副显一起放进选中态。
+ *
+ * ⚠️ 与 `option_label` 一样**只能用于展示**：任何 key / join / group-by 都必须
+ * 用稳定键值（shop_id / shop_account_id 这类），因为显示名是可变的。
+ */
+export function buildShopOptionLabel(entity = {}) {
+  const main = normalizeText(entity.display_name || entity.option_label || entity.shop_name)
+  const secondary = normalizeText(entity.secondary_name)
+  if (!main) return secondary
+  if (!secondary || secondary === main) return main
+  return `${main} · ${secondary}`
+}
+
 export function buildShopAccountLookup(accounts = []) {
   const lookup = new Map()
 

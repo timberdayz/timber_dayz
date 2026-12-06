@@ -73,7 +73,7 @@ test('行键用 (platform_code, shop_account_id)，跨平台语义一致', () =>
   assert.equal(buildExpenseRowKey({ platform_code: 'shopee', shop_id: '999' }), 'shopee|999')
 })
 
-test('行按平台、租户、店铺排序', () => {
+test('行按平台、主账号、店铺排序', () => {
   const rows = [
     { platform_code: 'tiktok', shop_id: 'b', main_account_id: 'm1' },
     { platform_code: 'shopee', shop_id: 'z', main_account_id: 'm2' },
@@ -96,12 +96,12 @@ test('分摊目标只包含在营店铺', () => {
   assert.equal(targets[0].shop_id, 'a')
 })
 
-test('分摊范围可按平台或租户收窄', () => {
+test('分摊范围可按平台或主账号收窄', () => {
   const rows = SHOPS.map((shop) => ({ ...shop }))
   const byPlatform = resolveQuickSplitTargets(rows, { platform_code: 'tiktok' })
   assert.equal(byPlatform.length, 1)
-  const byTenant = resolveQuickSplitTargets(rows, { main_account_id: 'Tiktok 1店' })
-  assert.equal(byTenant.length, 1)
+  const byMainAccount = resolveQuickSplitTargets(rows, { main_account_id: 'Tiktok 1店' })
+  assert.equal(byMainAccount.length, 1)
   const all = resolveQuickSplitTargets(rows, {})
   assert.equal(all.length, 2)
 })

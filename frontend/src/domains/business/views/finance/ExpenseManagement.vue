@@ -166,8 +166,10 @@
           >
             <template #default="{ row }">
               <!--
-                店铺列压成一行：下拉 + 租户 + 状态标签横排。
-                原来三行堆叠会把行高撑到 ~50px，紧凑档目标行高是 ~34px。
+                店铺列只放「下拉 + 状态标签」横排（主账号已拆成独立列）。
+                下拉必须拿到剩余全部宽度：内部编号加店名在 96px 里必然截断，
+                所以下拉 flex: 1 1 auto，状态标签 flex: 0 0 auto
+                （警示类标签不能压缩、也不能挪进 tooltip）。
               -->
               <div class="shop-cell">
                 <div class="shop-cell-main">
@@ -182,20 +184,13 @@
                     <el-option
                       v-for="shop in allShops"
                       :key="`${shop.platform_code}|${shop.shop_id}`"
-                      :label="shop.option_label || shop.shop_name"
+                      :label="buildShopOptionLabel(shop)"
                       :value="buildExpenseRowKey(shop)"
                     >
                       <div>{{ shop.shop_name }}</div>
                       <div v-if="shop.secondary_name" class="shop-option-secondary">{{ shop.secondary_name }}</div>
                     </el-option>
                   </el-select>
-                  <span
-                    v-if="row.main_account_name || row.main_account_id"
-                    class="shop-cell-tenant"
-                    :title="row.main_account_name || row.main_account_id"
-                  >
-                    租户：{{ row.main_account_name || row.main_account_id }}
-                  </span>
                   <el-tag v-if="row.enabled === false" type="info" size="small">
                     已停用
                   </el-tag>
@@ -213,6 +208,21 @@
                   原始店铺ID：{{ row.shop_id }}
                 </div>
               </div>
+            </template>
+          </el-table-column>
+          <!--
+            主账号独立成列：原来挤在店铺列里，与下拉抢宽度，两边都被截断
+            （店铺列 240px - 下拉 96px - 间隙 = 约 122px，装不下主账号名）。
+            独立列后有完整 160px，超长走 show-overflow-tooltip。
+          -->
+          <el-table-column
+            prop="main_account_name"
+            label="主账号"
+            width="160"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.main_account_name || row.main_account_id || '-' }}
             </template>
           </el-table-column>
           <el-table-column
@@ -410,19 +420,19 @@
               <el-option label="仅 TikTok" value="tiktok" />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="quickSplitScope.platform_code" label="按租户收窄（可选）">
+          <el-form-item v-if="quickSplitScope.platform_code" label="按主账号收窄（可选）">
             <el-select
               v-model="quickSplitScope.main_account_id"
-              placeholder="该平台全部租户"
+              placeholder="该平台全部主账号"
               clearable
               size="small"
               class="erp-w-full"
             >
               <el-option
-                v-for="tenant in tenantOptions"
-                :key="tenant.main_account_id"
-                :label="tenant.label"
-                :value="tenant.main_account_id"
+                v-for="account in mainAccountOptions"
+                :key="account.main_account_id"
+                :label="account.label"
+                :value="account.main_account_id"
               />
             </el-select>
           </el-form-item>
@@ -499,7 +509,7 @@
           <el-option
             v-for="shop in shopViewOptions"
             :key="`${shop.platform_code}|${shop.shop_id}`"
-            :label="shop.option_label || shop.shop_name"
+            :label="buildShopOptionLabel(shop)"
             :value="buildExpenseRowKey(shop)"
           >
             <div>{{ shop.shop_name }}</div>
@@ -808,7 +818,7 @@ import { Plus, Refresh, Calendar, Shop } from '@element-plus/icons-vue'
 import api from '@/api'
 import PageHeader from '@/components/common/PageHeader.vue'
 import employeeTasksApi from '@/api/employeeTasks.js'
-import { buildShopAccountLookup, resolveShopDisplay } from '@/utils/shopDisplay'
+import { buildShopAccountLookup, buildShopOptionLabel, resolveShopDisplay } from '@/utils/shopDisplay'
 import {
   buildExpenseRowKey,
   countSplitTargets,
@@ -857,16 +867,16 @@ const visibleMonthlyRows = computed(() => {
   return rows.filter((row) => row.platform_code === platformScope.value)
 })
 
-// 租户选项（按当前分段内的在营店铺去重，并按分摊范围收窄）
-const tenantOptions = computed(() => {
+// 主账号选项（按当前分段内的在营店铺去重，并按分摊范围收窄）
+const mainAccountOptions = computed(() => {
   const platform = quickSplitScope.platform_code
   const rows = visibleMonthlyRows.value
     .filter((row) => row.enabled === true)
     .filter((row) => !platform || row.platform_code === platform)
     .filter((row) => row.main_account_id)
-  // label 优先用租户显示名：主账号表里 main_account_id 与 main_account_name
+  // label 优先用主账号显示名：主账号表里 main_account_id 与 main_account_name
   // 本来就可能是两套说法（如 id='shopee KR' / name='Leslieshop:main'），
-  // 只显示裸 id 会让用户认不出这是哪个租户。
+  // 只显示裸 id 会让用户认不出这是哪个主账号。
   const byId = new Map()
   rows.forEach((row) => {
     if (!byId.has(row.main_account_id)) {
@@ -1122,7 +1132,7 @@ const loadMonthlyExpenses = async () => {
         saving: false
       }))
 
-    // 合并现有数据和空白行，只保留当月数据；平台/租户/店铺排序
+    // 合并现有数据和空白行，只保留当月数据；平台/主账号/店铺排序
     const merged = [
       ...existingData
         .filter((item) => item.year_month === selectedMonth.value)
@@ -1247,8 +1257,8 @@ const handleShopChange = (row) => {
 const handlePlatformScopeChange = () => {
   // 分段只影响展示与拆分范围，不改数据；分摊范围跟随分段（唯一来源 quickSplitScope）
   quickSplitScope.platform_code = platformScope.value === 'all' ? '' : platformScope.value
-  const stillValid = tenantOptions.value.some(
-    (tenant) => tenant.main_account_id === quickSplitScope.main_account_id
+  const stillValid = mainAccountOptions.value.some(
+    (account) => account.main_account_id === quickSplitScope.main_account_id
   )
   if (quickSplitScope.main_account_id && !stillValid) {
     quickSplitScope.main_account_id = ''
@@ -1258,7 +1268,7 @@ const handlePlatformScopeChange = () => {
 
 // 快速拆分的平台范围切换
 const handleQuickSplitScopeChange = () => {
-  // 平台变了，租户收窄要重新选（旧租户可能不在新平台里）
+  // 平台变了，主账号收窄要重新选（旧主账号可能不在新平台里）
   quickSplitScope.main_account_id = ''
 }
 
@@ -1312,11 +1322,11 @@ const handleApplyQuickSplit = async () => {
     return
   }
 
-  const tenantLabel = tenantOptions.value.find(
-    (tenant) => tenant.main_account_id === quickSplitScope.main_account_id
+  const mainAccountLabel = mainAccountOptions.value.find(
+    (account) => account.main_account_id === quickSplitScope.main_account_id
   )?.label
   const scopeLabel = quickSplitScope.main_account_id
-    ? `租户 ${tenantLabel || quickSplitScope.main_account_id}`
+    ? `主账号 ${mainAccountLabel || quickSplitScope.main_account_id}`
     : quickSplitScope.platform_code === 'shopee'
       ? '仅 Shopee'
       : quickSplitScope.platform_code === 'tiktok'
@@ -1860,7 +1870,7 @@ onMounted(async () => {
   color: #e6a23c;
 }
 
-/* 店铺列：下拉 + 租户 + 状态标签横排，压成一行 */
+/* 店铺列：下拉 + 状态标签横排，压成一行 */
 .shop-cell {
   display: flex;
   flex-direction: column;
@@ -1873,22 +1883,21 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
+/*
+ * 下拉吃掉剩余全部宽度：内部编号（XHKJ11_SG）加店名在原来的 96px 里必然截断。
+ * 状态标签不声明 flex，默认 flex: 0 1 auto —— 这里显式锁成不可压缩，
+ * 保证「已停用 / 状态未知」永远可见（警示标签不能进 tooltip）。
+ */
 .shop-cell-select {
-  flex: 0 0 96px;
-  width: 96px;
-  min-width: 0;
-}
-
-.shop-cell-tenant {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12px;
-  color: #909399;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.shop-cell-main :deep(.el-tag) {
+  flex: 0 0 auto;
 }
 
 /* 孤儿行的原始店铺 ID：宽度放不下时退回下一行小字 */

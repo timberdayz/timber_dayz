@@ -1,4 +1,15 @@
 # Changelog - 西虹 ERP 系统
+## [未发布] - 费用管理页店铺列可读性与术语统一（租户 → 主账号）
+
+> 起因：费用管理页截图里大量店铺名显示不全（`ZEWEI_T…`），且把主账号叫成「租户」。
+
+- **店铺名不再被截断**：`.shop-cell-select` 从写死 `96px` 改为 `flex: 1 1 auto`，下拉吃掉店铺列剩余全部宽度；状态标签显式 `flex: 0 0 auto`（警示标签不能压缩、不能进 tooltip）。
+- **主账号独立成列**：原来挤在店铺列里与下拉抢宽度（240 − 96 − 间隙 ≈ 122px，装不下主账号名，被固定列边界硬裁）。现拆为独立列 `160px` + `show-overflow-tooltip`；月度表列宽合计 1220 → 1380px，仍在既有阈值内。
+- **选中态补店名**：新增 `buildShopOptionLabel`（`frontend/src/utils/shopDisplay.js`，显示名 SSOT），下拉选中态显示「内部编号 · 店名」；`option_label` 口径不变，其它页面零影响。
+- **术语统一**：本页 4 处「租户」全部改为「主账号」，与账号管理 / 采集配置 / 账号对齐页一致；标识符 `tenantOptions` → `mainAccountOptions`，`.shop-cell-tenant` 样式删除；`docs/COST_DATA_SOURCES_AND_DEFINITIONS.md` 同步。后端字段与接口契约不动。
+- **守护**：`expenseManagementPage.test.mjs` 的店铺列断言按新口径重写，新增「页面不得再出现租户」「选中态必须带店名」两条；`shopDisplay.test.mjs` 补 `buildShopOptionLabel` 单测。
+- **未做**：浏览器实测（需登录与数据）；月度表店铺下拉仍未开 `filterable`。
+
 ## [未发布] - 业务概览环比口径归一（负基期不再把「扭亏为盈」显示成「下降」）
 
 > 这次改的是**口径**：环比第一次有了明确定义与唯一实现处。

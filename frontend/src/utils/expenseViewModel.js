@@ -11,7 +11,7 @@
  * ----------------
  * * 权威店铺状态：`core.shop_accounts.enabled`（`enabled === true` 才算在营）；
  * * 空白行只给在营店；已停用店若当月有费用记录则照常显示并标注，但**不参与分摊**；
- * * 分摊范围可按平台或租户收窄。
+ * * 分摊范围可按平台或主账号收窄。
  */
 
 /**
@@ -49,17 +49,17 @@ export function splitShopsByAvailability(shops = []) {
   return { all, operating }
 }
 
-/** 行排序：平台 → 租户 → 店铺。 */
+/** 行排序：平台 → 主账号 → 店铺。 */
 export function sortExpenseRows(rows = []) {
   return [...(Array.isArray(rows) ? rows : [])].sort((a, b) => {
     const platform = String(a.platform_code || '').localeCompare(
       String(b.platform_code || '')
     )
     if (platform !== 0) return platform
-    const tenant = String(a.main_account_id || '').localeCompare(
+    const mainAccount = String(a.main_account_id || '').localeCompare(
       String(b.main_account_id || '')
     )
-    if (tenant !== 0) return tenant
+    if (mainAccount !== 0) return mainAccount
     return String(a.shop_id || '').localeCompare(String(b.shop_id || ''))
   })
 }
@@ -71,11 +71,11 @@ export function sortExpenseRows(rows = []) {
  */
 export function resolveQuickSplitTargets(rows = [], scope = {}) {
   const platform = scope.platform_code || ''
-  const tenant = scope.main_account_id || ''
+  const mainAccount = scope.main_account_id || ''
   return (Array.isArray(rows) ? rows : []).filter((row) => {
     if (row.enabled !== true && row.is_operating !== true) return false
     if (platform && String(row.platform_code || '') !== platform) return false
-    if (tenant && String(row.main_account_id || '') !== tenant) return false
+    if (mainAccount && String(row.main_account_id || '') !== mainAccount) return false
     return true
   })
 }
