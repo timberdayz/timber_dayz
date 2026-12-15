@@ -89,6 +89,27 @@ def test_miaoshou_orders_config_declares_date_shortcuts_and_custom_inputs():
     assert "结束时间" in selectors.custom_time_input_names
 
 
+def test_miaoshou_orders_config_date_shortcuts_drop_stale_60_day_entry():
+    """2026-12-14：新版妙手日期面板侧栏只有 近90天，没有 近60天。
+
+    旧值里的「近60天」是改版前留下的 ⇒ 留着它只会让就绪判定多空转一次。
+    """
+    selectors = OrdersSelectors()
+
+    assert "近90天" in selectors.date_shortcuts
+    assert "近60天" not in selectors.date_shortcuts
+
+
+def test_miaoshou_orders_config_declares_search_results_ready_signals():
+    """2026-12-14：就绪信号换成「订单编号」表头 + 表体行数/空态。"""
+    selectors = OrdersSelectors()
+
+    assert "订单编号" in selectors.search_ready_header_texts
+    assert selectors.search_ready_row_selector == ".pro-virtual-table__row"
+    assert selectors.search_ready_empty_selector == ".pro-virtual-table__empty-text"
+    assert selectors.date_trigger_text_fallbacks == ()
+
+
 def test_miaoshou_orders_export_source_captures_download_before_menu_click():
     source = Path(
         "modules/platforms/miaoshou/components/orders_export_base.py"

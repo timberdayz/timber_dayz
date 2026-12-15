@@ -15,6 +15,7 @@ from modules.components.export.base import (
     build_standard_output_root,
 )
 from modules.components.navigation.base import TargetPage
+from modules.platforms.miaoshou.components.click_utils import click_with_force_fallback
 from modules.platforms.miaoshou.components.date_picker import (
     MiaoshouCustomDateRange,
     MiaoshouDatePicker,
@@ -330,22 +331,137 @@ class MiaoshouOrdersExportBase(ExportComponent):
         )
         if search_button is None:
             raise RuntimeError("搜索按钮不可见")
-        await search_button.click(timeout=1500)
+        # 2026-12-14：1500ms 在真实页面上必超时（actionability 判定太慢）
+        # ⇒ 放宽超时 + force 穿透兜底。
+        await click_with_force_fallback(
+            search_button, timeout=self.sel.click_timeout_ms
+        )
+
+    async def _table_row_count(self, page: Any) -> int:
+        """订单明细表当前渲染出来的数据行数（取不到按 0 处理）。"""
+        try:
+            return await page.locator(self.sel.search_ready_row_selector).count()
+        except Exception:
+            return 0
+
+    async def _table_empty_visible(self, page: Any) -> bool:
+        """表格空态占位是否可见（查无数据时出现）。"""
+        try:
+            locator = page.locator(self.sel.search_ready_empty_selector)
+            if await locator.count() == 0:
+                return False
+            return bool(await locator.first.is_visible())
+        except Exception:
+            return False
+
+    async def _error_toast_text(self, page: Any) -> str:
+        """页面上有没有「接口失败」的错误提示（妙手用 ``.jx-message``）。
+
+        ⚠ 2026-12-14 真实页面实测（**数据正确性**）
+        ----------------------------------------------
+        把搜索接口 ``/api/order/data/profit/searchOrderAndItemList`` 拦掉之后，
+        页面会弹一个 ``.jx-message`` 「Network Error」，但**订单明细表保留
+        旧数据** —— 行数不变（13 行）、首行内容不变。
+
+        ⇒ 只用「行数连续两次一致」判定就绪，会**立刻放行** ⇒ 后面导出的是
+        **上一次搜索的旧数据**，而且全程没有任何报错。
+
+        ⇒ 搜索就绪判定必须先排除「页面报了错」这种情况。
+
+        ⚠ 只有 toast **可见**还不够：妙手的 ``.jx-message`` 也用于普通提示 ⇒
+        还要求文案命中错误特征（``error_toast_text_keywords``），否则会把
+        无关提示误判成接口失败。
+        """
+        try:
+            locator = page.locator(self.sel.error_toast_selector)
+            count = await locator.count()
+            keywords = tuple(self.sel.error_toast_text_keywords)
+            for index in range(min(count, 5)):
+                node = locator.nth(index)
+                if not await node.is_visible():
+                    continue
+                text = (await node.text_content() or "").strip()
+                if not text:
+                    continue
+                lowered = text.lower()
+                if keywords and not any(kw.lower() in lowered for kw in keywords):
+                    # 有 toast，但不是错误文案 ⇒ 当作普通提示放过
+                    continue
+                return text
+        except Exception:
+            return ""
+        return ""
 
     async def _wait_search_results_ready(self, page: Any) -> None:
+        """等待「搜索结果就绪」。
+
+        2026-12-14 修复
+        --------------
+        旧实现等「数据汇总」+「**订单信息**」两段文本。妙手改版后订单明细页
+        **没有**「订单信息」这段文案了（分组表头变成「基础信息 / 利润数据 /
+        平台收入/支出 / 订单成本 / 操作」）⇒ 旧实现必然等满 15s 然后超时，
+        是修完日期控件后立刻会撞上的第二个硬故障。
+
+        新的就绪信号（2026-12-14 真实页面取证）：
+
+        1. 表头出现「订单编号」列 —— 订单明细表已渲染（页面上唯一且稳定）；
+        2. 表体行数**连续多次一致**（说明这次搜索已经落定），**或**出现空态
+           占位 ``.pro-virtual-table__empty-text``（该区间确实没有订单）；
+        3. **页面没有接口失败提示** —— 否则表格保留的是旧数据（见
+           :meth:`_error_toast_text` 的实测说明）。
+        """
+        # ① 先排除「接口失败」：妙手失败时弹 .jx-message，表格却保留旧数据。
+        toast = await self._error_toast_text(page)
+        if toast:
+            raise RuntimeError(f"搜索失败：页面提示「{toast}」")
+
         await page.get_by_text("数据汇总", exact=False).first.wait_for(
-            state="visible", timeout=15000
+            state="visible", timeout=self.sel.search_ready_timeout_ms
         )
-        await page.get_by_text("订单信息", exact=False).first.wait_for(
-            state="visible", timeout=15000
-        )
+        header_text = self.sel.search_ready_header_texts[0]
+        try:
+            await page.get_by_text(header_text, exact=False).first.wait_for(
+                state="visible", timeout=self.sel.search_ready_timeout_ms
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"订单明细表未渲染：表头「{header_text}」不可见（{exc!r}）"
+            )
+
+        deadline_ms = self.sel.search_ready_timeout_ms
+        interval_ms = self.sel.search_ready_poll_interval_ms
+        required_stable_reads = max(1, self.sel.search_ready_stable_reads)
+        waited_ms = 0
+        last_rows = -1
+        stable_reads = 0
+        while True:
+            # 轮询期间也可能弹错误提示（接口是异步回来的）⇒ 每轮都复查。
+            toast = await self._error_toast_text(page)
+            if toast:
+                raise RuntimeError(f"搜索失败：页面提示「{toast}」")
+            if await self._table_empty_visible(page):
+                return
+            rows = await self._table_row_count(page)
+            if rows > 0 and rows == last_rows:
+                stable_reads += 1
+                if stable_reads >= required_stable_reads:
+                    return
+            else:
+                stable_reads = 0
+            last_rows = rows
+            if waited_ms >= deadline_ms:
+                raise RuntimeError(
+                    f"搜索结果未就绪：订单明细表行数={rows}，且未出现空态占位"
+                )
+            await page.wait_for_timeout(interval_ms)
+            waited_ms += interval_ms
 
     async def _ensure_export_menu_open(self, page: Any) -> None:
         button = await self._first_visible(page, list(self.sel.export_button_texts))
         if button is None:
             raise RuntimeError("导出数据按钮不可见")
         try:
-            await button.click(timeout=1500)
+            await click_with_force_fallback(button, timeout=self.sel.click_timeout_ms)
         except Exception:
             await button.hover(timeout=1500)
         await page.get_by_role("menuitem", name="导出全部订单").first.wait_for(
@@ -353,8 +469,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
         )
 
     async def _click_export_all_orders(self, page: Any) -> None:
-        await page.get_by_role("menuitem", name="导出全部订单").first.click(
-            timeout=1500
+        await click_with_force_fallback(
+            page.get_by_role("menuitem", name="导出全部订单").first,
+            timeout=self.sel.click_timeout_ms,
         )
 
     async def _confirm_export_if_needed(self, page: Any) -> None:
@@ -383,7 +500,9 @@ class MiaoshouOrdersExportBase(ExportComponent):
                         "button", name=button_text
                     ).first
                     await confirm_button.wait_for(state="visible", timeout=1000)
-                    await confirm_button.click(timeout=1500)
+                    await click_with_force_fallback(
+                        confirm_button, timeout=self.sel.click_timeout_ms
+                    )
                     return
                 except Exception:
                     continue

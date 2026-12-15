@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from modules.apps.collection_center.retry_strategy import RetryStrategy
 from modules.components.base import ExecutionContext
 from modules.components.navigation.base import (
     NavigationComponent,
@@ -17,6 +18,18 @@ DEFAULT_BASE_URL: str = "https://erp.91miaoshou.com"
 DEFAULT_DEEP_LINK_TEMPLATE: str = "/stat/profit_statistics/detail?platform={platform}"
 DEFAULT_WAREHOUSE_CHECKLIST_PATH: str = "/warehouse/checklist"
 DEFAULT_PURCHASE_PATH: str = "/purchase/goods"
+
+#: 页面就绪信号的等待预算（毫秒，单次尝试）——selectors 未提供时的兜底。
+#:
+#: ⚠ 2026-12-14 真实页面实测：数据接口 +4s、每 7 个失败 1 个的劣化下，
+#:    利润明细页标题需要 **11.1s** 才出现 ⇒ 旧值 15000ms 的余量只有 26%。
+DEFAULT_NAV_READY_TIMEOUT_MS: int = 40000
+
+#: 页面就绪失败时的**总尝试次数**（含首次）。
+DEFAULT_NAV_READY_ATTEMPTS: int = 2
+
+#: 重载重试的退避基数（秒，指数退避）。
+DEFAULT_NAV_READY_BACKOFF_BASE_S: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -87,8 +100,11 @@ class MiaoshouNavigation(NavigationComponent):
         """关键元素信号：「仓库清单」标题可见。"""
         element_ok = True
         try:
+            timeout_ms = int(
+                getattr(self.sel, "nav_ready_timeout_ms", DEFAULT_NAV_READY_TIMEOUT_MS)
+            )
             await page.get_by_text("仓库清单", exact=False).first.wait_for(
-                state="visible", timeout=15000
+                state="visible", timeout=timeout_ms
             )
         except Exception as exc:
             # 元素信号缺失不直接抛错：交给双信号判定统一产出可诊断信息
@@ -145,39 +161,102 @@ class MiaoshouNavigation(NavigationComponent):
             success=True, message="ok", url=str(getattr(page, "url", "") or "")
         )
 
+    async def _navigate_and_wait_ready(
+        self, page: Any, url: str, ready_text: str, *, label: str
+    ) -> NavigationResult:
+        """打开页面并等就绪信号；失败则**重新加载**再试（有界重试）。
+
+        2026-12-14 真实页面实测（为什么要重试而不是一次等到底）
+        ---------------------------------------------------------
+        * 「数据接口慢 / 偶发失败」：利润明细页标题需要 **11.1s** 才出现
+          （接口 +4s、每 7 个失败 1 个的劣化下）⇒ 旧实现「等标题 15s 硬超时」
+          的余量只有 26%，稍微再慢一点整条采集链路就挂。
+        * 妙手这类 SPA 在接口失败后**不会自己重试** ⇒ 重新加载页面才是
+          真正的恢复手段（重试的是「重新 goto + 再等」，不是原地干等）。
+
+        ⇒ 用仓库既有 ``RetryStrategy``（《规范》§6：关键步骤配合既有重试
+        机制，不自造内联重试循环）做有界重试；失败信息带每次尝试明细。
+        """
+        timeout_ms = int(
+            getattr(self.sel, "nav_ready_timeout_ms", DEFAULT_NAV_READY_TIMEOUT_MS)
+        )
+        attempts = int(
+            getattr(self.sel, "nav_ready_attempts", DEFAULT_NAV_READY_ATTEMPTS)
+        )
+        backoff_base = float(
+            getattr(
+                self.sel, "nav_ready_backoff_base_s", DEFAULT_NAV_READY_BACKOFF_BASE_S
+            )
+        )
+        trace: list[str] = []
+
+        async def _attempt() -> None:
+            index = len(trace) + 1
+            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            try:
+                await page.get_by_text(ready_text, exact=False).first.wait_for(
+                    state="visible", timeout=timeout_ms
+                )
+            except Exception:
+                trace.append(
+                    f"第{index}次：标题「{ready_text}」{timeout_ms}ms 内未出现"
+                )
+                raise
+            trace.append(f"第{index}次：就绪")
+
+        try:
+            await RetryStrategy().execute_with_retry(
+                _attempt,
+                retry_config={
+                    "max_attempts": max(1, attempts),
+                    "backoff_strategy": "exponential",
+                    "backoff_base": backoff_base,
+                    "backoff_multiplier": 2.0,
+                },
+                step_id=f"miaoshou.navigation.{label}",
+            )
+        except Exception as exc:
+            return NavigationResult(
+                success=False,
+                message=(
+                    f"{label} 页面就绪失败（尝试 {attempts} 次）：{str(exc)[:200]}；"
+                    f"明细：{' | '.join(trace)}"
+                ),
+                url=str(getattr(page, "url", "") or ""),
+            )
+        return NavigationResult(
+            success=True, message="ok", url=str(getattr(page, "url", "") or "")
+        )
+
     async def run(self, page: Any, target: TargetPage) -> NavigationResult:  # type: ignore[override]
         if target is TargetPage.ORDERS:
             cfg = self.ctx.config or {}
             subtype = str(cfg.get("orders_subtype") or "shopee").strip().lower()
-            await page.goto(
+            result = await self._navigate_and_wait_ready(
+                page,
                 self._orders_detail_url(subtype),
-                wait_until="domcontentloaded",
-                timeout=60000,
+                "利润明细",
+                label="利润明细",
             )
-            await page.get_by_text("利润明细", exact=False).first.wait_for(
-                state="visible", timeout=15000
-            )
+            if not result.success:
+                return result
             await self.stabilize_safe_notices(page, label="post-navigation cleanup")
-            return NavigationResult(
-                success=True, message="ok", url=str(getattr(page, "url", "") or "")
-            )
+            return result
 
         if target is TargetPage.WAREHOUSE_CHECKLIST:
             return await self._navigate_warehouse_checklist(page)
 
         if target is TargetPage.PURCHASE:
-            await page.goto(
+            result = await self._navigate_and_wait_ready(
+                page,
                 self._purchase_goods_url(),
-                wait_until="domcontentloaded",
-                timeout=60000,
+                "采购单",
+                label="采购单",
             )
-            await page.get_by_text("采购单", exact=False).first.wait_for(
-                state="visible", timeout=15000
-            )
+            if not result.success:
+                return result
             await self.stabilize_safe_notices(page, label="post-navigation cleanup")
-            return NavigationResult(
-                success=True, message="ok", url=str(getattr(page, "url", "") or "")
-            )
+            return result
 
         return NavigationResult(
             success=False,

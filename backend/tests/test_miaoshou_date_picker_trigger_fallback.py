@@ -63,7 +63,9 @@ def _make_page(triggers: dict):
             return _clickable_locator()
         return _missing_locator()
 
-    page.get_by_role = MagicMock(side_effect=lambda role, name=None: _resolve(role, name))
+    page.get_by_role = MagicMock(
+        side_effect=lambda role, name=None: _resolve(role, name)
+    )
     page.get_by_text = MagicMock(side_effect=lambda text, exact=False: _resolve(text))
     page.locator = MagicMock(side_effect=lambda selector: _missing_locator())
     page.wait_for_timeout = AsyncMock()
@@ -83,9 +85,11 @@ async def test_date_picker_open_prefers_combobox_start_time_when_available():
 @pytest.mark.asyncio
 async def test_date_picker_open_falls_back_to_create_date_text():
     """采购页面无"开始时间" combobox，但有"创建日期"文本，应走 fallback 打开"""
+    from modules.platforms.miaoshou.components.purchase_config import PurchaseSelectors
+
     create_date_locator = _clickable_locator()
     page = _make_page({"text:创建日期": create_date_locator})
-    dp = MiaoshouDatePicker(ctx=MagicMock(), selectors=OrdersSelectors())
+    dp = MiaoshouDatePicker(ctx=MagicMock(), selectors=PurchaseSelectors())
     await dp._open(page)
     create_date_locator.click.assert_called()
 
@@ -93,21 +97,46 @@ async def test_date_picker_open_falls_back_to_create_date_text():
 @pytest.mark.asyncio
 async def test_date_picker_open_falls_back_to_create_time_text():
     """'创建时间' 也是合法 fallback"""
+    from modules.platforms.miaoshou.components.purchase_config import PurchaseSelectors
+
     create_time_locator = _clickable_locator()
     page = _make_page({"text:创建时间": create_time_locator})
-    dp = MiaoshouDatePicker(ctx=MagicMock(), selectors=OrdersSelectors())
+    dp = MiaoshouDatePicker(ctx=MagicMock(), selectors=PurchaseSelectors())
     await dp._open(page)
     create_time_locator.click.assert_called()
 
 
 @pytest.mark.asyncio
-async def test_date_picker_open_falls_back_to_order_time_text():
-    """保留 orders 页面 fallback（"下单时间"）"""
+async def test_date_picker_open_does_not_fall_back_to_order_time_text():
+    """⚠ 2026-12-14 契约变更：orders 域**禁止**回退到「下单时间」文本。
+
+    新版妙手利润明细页里，「下单时间」是**时间维度 select**（下单时间/结算
+    时间/付款时间/发货时间/截止发货时间/采购时间/采购发货）的触发文本，
+    **不是**日期控件 ⇒ 点它只会展开那个下拉，日期面板永远不会打开。
+
+    旧实现正是「combobox 点击超时 → 静默回退文本」⇒ 点错控件后白等 25s，
+    最后报「日期快捷按钮不可见」（2026-12-14 真实采集失败根因）。
+
+    ⇒ 现在 orders 域只认结构定位（combobox / 行内 ``input.jx-range-input``）；
+    文本回退改由 selectors 决定：``OrdersSelectors`` 为空，
+    ``PurchaseSelectors`` 保留「创建日期 / 创建时间」。
+    """
     order_time_locator = _clickable_locator()
     page = _make_page({"text:下单时间": order_time_locator})
     dp = MiaoshouDatePicker(ctx=MagicMock(), selectors=OrdersSelectors())
-    await dp._open(page)
-    order_time_locator.click.assert_called()
+    with pytest.raises(RuntimeError):
+        await dp._open(page)
+    order_time_locator.click.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_orders_selectors_declare_no_text_trigger_fallback():
+    """orders 域的文本回退清单必须是空的（采购域才有）。"""
+    from modules.platforms.miaoshou.components.purchase_config import PurchaseSelectors
+
+    assert OrdersSelectors().date_trigger_text_fallbacks == ()
+    assert "创建日期" in PurchaseSelectors().date_trigger_text_fallbacks
+    assert "创建时间" in PurchaseSelectors().date_trigger_text_fallbacks
 
 
 @pytest.mark.asyncio
@@ -126,6 +155,7 @@ async def test_date_picker_wait_ready_with_purchase_selectors_looks_for_90_day_n
     Regression test for the bug at purchase_export.py:42 where OrdersSelectors was injected.
     """
     from modules.platforms.miaoshou.components.purchase_config import PurchaseSelectors
+
     shortcut_calls: list[str] = []
 
     def _resolve(role, name=None):

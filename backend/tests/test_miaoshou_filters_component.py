@@ -151,9 +151,13 @@ async def test_miaoshou_filters_does_not_click_full_select_when_overlay_checkbox
 
     assert result.success is True
     assert trigger.clicked == 1
-    assert trigger.click_calls == [(1500, True)]
+    # ⚠ 2026-12-14 契约变更：触发器点击超时 1500ms → 5000ms。
+    # 原因：真实妙手页面上 Playwright 的 actionability 判定经常超过 1.5s
+    # （2026-12-14 实测：1500ms 偶发超时、5000ms 稳定）。
+    assert trigger.click_calls == [(5000, True)]
     assert full_select.clicked == 0
-    assert page.keyboard.pressed == ["Escape"]
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ Escape 多一次。
+    assert page.keyboard.pressed == ["Escape", "Escape"]
 
 
 @pytest.mark.asyncio
@@ -172,9 +176,10 @@ async def test_miaoshou_filters_clicks_full_select_when_overlay_checkbox_is_not_
 
     assert result.success is True
     assert trigger.clicked == 1
-    assert trigger.click_calls == [(1500, True)]
+    assert trigger.click_calls == [(5000, True)]
     assert full_select.clicked == 1
-    assert page.keyboard.pressed == ["Escape"]
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ Escape 多一次。
+    assert page.keyboard.pressed == ["Escape", "Escape"]
 
 
 @pytest.mark.asyncio
@@ -200,9 +205,10 @@ async def test_miaoshou_filters_uses_visible_overlay_instead_of_waiting_on_hidde
 
     assert result.success is True
     assert trigger.clicked == 1
-    assert trigger.click_calls == [(1500, True)]
+    assert trigger.click_calls == [(5000, True)]
     assert full_select_label.clicked == 1
-    assert page.keyboard.pressed == ["Escape"]
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ Escape 多一次。
+    assert page.keyboard.pressed == ["Escape", "Escape"]
 
 
 @pytest.mark.asyncio
@@ -223,7 +229,9 @@ async def test_miaoshou_filters_skips_overlay_when_summary_already_shows_all_sel
 
     assert result.success is True
     assert trigger.clicked == 0
-    assert page.keyboard.pressed == []
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ 走 skip 分支
+    # 时只会有这一次 Escape。
+    assert page.keyboard.pressed == ["Escape"]
 
 
 @pytest.mark.asyncio
@@ -242,10 +250,12 @@ async def test_miaoshou_filters_retries_trigger_click_when_first_attempt_is_inte
     result = await component.run(page, {"select_all": True})
 
     assert result.success is True
-    assert trigger.click_calls == [(1500, True), (1500, True)]
+    # ⚠ 2026-12-14 契约变更：触发器点击超时 1500ms → 5000ms（见上方说明）。
+    assert trigger.click_calls == [(5000, True), (5000, True)]
     assert trigger.clicked == 1
     assert full_select.clicked == 0
-    assert page.keyboard.pressed == ["Escape"]
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ Escape 多一次。
+    assert page.keyboard.pressed == ["Escape", "Escape"]
 
 
 @pytest.mark.asyncio
@@ -262,6 +272,66 @@ async def test_miaoshou_filters_raises_when_trigger_cannot_be_opened() -> None:
     with pytest.raises(RuntimeError, match="无法点开订单状态下拉框"):
         await component.run(page, {"select_all": True})
 
-    assert trigger.click_calls == [(1500, True), (1500, True)]
+    # ⚠ 2026-12-14 契约变更：触发器点击超时 1500ms → 5000ms（见上方说明）。
+    assert trigger.click_calls == [(5000, True), (5000, True)]
     assert trigger.clicked == 0
-    assert page.keyboard.pressed == []
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ 这一步已有一次。
+    assert page.keyboard.pressed == ["Escape"]
+
+
+class _NewUiPage:
+    """新版妙手下拉：**只有「全选」button，没有 checkbox**（2026-12-14 实测）。"""
+
+    def __init__(self, *, selects: list[list[str]] | None = None) -> None:
+        self.trigger = _FakeLocator()
+        self.full_select_button = _FakeLocator()
+        self.absent = _FakeLocator(raise_on_visible_wait=True)
+        self.keyboard = _FakeKeyboard()
+        self._selects = [FakeJxSelect(tags) for tags in (selects or [])]
+
+    def get_by_role(self, role: str, name=None):  # noqa: ANN001
+        if role == "combobox":
+            return self.trigger
+        if role == "button" and name == "全选":
+            return self.full_select_button
+        if role == "tooltip":
+            return self.absent
+        if role == "checkbox" and name == "全选":
+            # 新版页面里**没有**这个 checkbox（它是 button）⇒ 永远选不中。
+            return _FakeLocator(checked=False, evaluate_checked=False)
+        raise AssertionError(f"unexpected get_by_role({role!r}, {name!r})")
+
+    def locator(self, query: str) -> FakeJxSelectList:
+        if query == ".jx-select":
+            return FakeJxSelectList(self._selects)
+        raise AssertionError(f"unexpected page.locator({query!r})")
+
+
+@pytest.mark.asyncio
+async def test_miaoshou_filters_clicks_full_select_button_in_new_ui_without_checkbox() -> (
+    None
+):
+    """2026-12-14：新版妙手的「全选」是 **button**（老版是 checkbox）。
+
+    旧实现最后一步等的是 ``role=checkbox`` 且名为「全选」的控件 ⇒ 在新版
+    页面上那个控件根本不存在 ⇒ 必然等满 5s 后报错（真实采集失败点之二）。
+    """
+    component = MiaoshouFilters(_ctx())
+    page = _NewUiPage()
+
+    result = await component.run(page, {"select_all": True})
+
+    assert result.success is True
+    assert page.full_select_button.clicked == 1
+    # ⚠ 2026-12-14：读标签前会先 Escape 关掉可能开着的下拉 ⇒ Escape 多一次。
+    assert page.keyboard.pressed == ["Escape", "Escape"]
+
+
+@pytest.mark.asyncio
+async def test_miaoshou_filters_raises_when_full_select_leaves_single_status() -> None:
+    """全选没生效（仍只有一个状态）时必须报错，别让采集静默少导订单。"""
+    component = MiaoshouFilters(_ctx())
+    page = _NewUiPage(selects=[["待发货"]])
+
+    with pytest.raises(RuntimeError, match="订单状态全选未生效"):
+        await component.run(page, {"select_all": True})
