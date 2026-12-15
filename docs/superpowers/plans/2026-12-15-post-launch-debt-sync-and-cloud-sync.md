@@ -100,3 +100,25 @@ GBK 扩展生僻字组合），防止再次发生。
 
 本地要复现生产链路，需先起 `redis` / `celery-worker` / `celery-beat`
 （`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis celery-worker celery-beat`）。
+
+---
+
+## 7. 本机 `temp/` 遗留临时脚本含明文本地库口令
+
+**证据**（2026-12-15 实测）：`temp/` 下有 **136 个**历史 AI 探测脚本
+（`b3_check_*.py` / `probe_*.py` / `verify_*.py` 等）在源码里硬编码了本地开发库的
+DSN（含口令），例如 `temp/b3_check_state.py:10`。
+
+**为什么本次不批量删除**：`temp/` 已被 gitignore，不影响仓库与生产；
+这些脚本是否还有复用价值要由本人判断，批量删除不可逆 ⇒ 交回本人决定。
+
+**建议做法**：确认无复用需求后一次性清理，例如
+
+```powershell
+Get-ChildItem -Path temp -Filter *.py |
+  Select-String -Pattern 'postgresql://[^\s"'']+:[^\s"'']+@' -List |
+  ForEach-Object { rm -- $_.Path }
+```
+
+长期做法：临时脚本一律从 `backend.utils.config` / `project_env` 读连接串，
+不在脚本里写死 DSN。
