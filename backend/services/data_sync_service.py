@@ -72,6 +72,83 @@ from modules.services.file_semantics import validate_file_semantics
 logger = get_logger(__name__)
 
 
+# ── 批量同步结果口径(单点定义) ────────────────────────────────────────
+#
+# 批量同步有两条执行路径: Celery 任务(backend/tasks/data_sync_tasks.py)与
+# Celery 不可用时的降级路径(backend/domains/data_platform/routers/data_sync.py)。
+# 两条路径必须给出**同一套**文件级与行级口径 —— 否则同一个文件在不同执行器下
+# 会被统计成不同结果, 任务列表上的数字也就不可信。
+#
+# 文件级口径:
+#   success —— 文件处理成功, 数据已入库(含 UPSERT 更新)
+#   skipped —— 文件被跳过(已入库/空文件/全部重复/并发占用/待人工建模板)
+#   failed  —— 文件处理失败(表头漂移/入库失败/未预期异常)
+#
+# 行级口径(全部来自真实数据, 不做推算):
+#   total_rows       —— 源文件解析出的数据行数合计
+#   valid_rows       —— 真正写入/更新事实表的行数
+#   quarantined_rows —— 被隔离的行数(DSS 架构下恒为 0)
+#   error_rows       —— 读进来但没进库的行数(去重挡下 + 未入库)
+#   processed_rows   —— 已完成判定的行数(= total_rows)
+
+SYNC_RESULT_SUCCESS = "success"
+SYNC_RESULT_SKIPPED = "skipped"
+SYNC_RESULT_FAILED = "failed"
+
+
+def classify_sync_result(result: Dict[str, Any]) -> tuple[str, int, int, int]:
+    """把单文件同步结果归类, 并取出行数。
+
+    Args:
+        result: ``DataSyncService.sync_single_file`` 的返回字典
+
+    Returns:
+        ``(category, source_rows, imported, quarantined)``
+        category 取值: ``success`` / ``skipped`` / ``failed``
+    """
+    source_rows = int(result.get("source_rows", 0) or 0)
+    imported = int(result.get("imported", 0) or 0)
+    quarantined = int(result.get("quarantined", 0) or 0)
+
+    if result.get("success"):
+        skip_reason = result.get("skip_reason") or ""
+        import_stats = result.get("import_stats") or {}
+        updated_count = int(import_stats.get("updated", 0) or 0)
+
+        if skip_reason == "file_already_ingested":
+            # 已入库文件: 跳过(不是失败)
+            category = SYNC_RESULT_SKIPPED
+        elif result.get("skipped", False) and updated_count == 0:
+            # 空文件 / 全部数据重复: 跳过
+            category = SYNC_RESULT_SKIPPED
+        elif imported == 0 and source_rows > 0:
+            # 兜底: 读到了行却一行都没进库 —— 无论上游分支有没有标 skipped,
+            # 这种结果都**不是成功**(算成成功会虚增成功数, 让任务列表失真)
+            category = SYNC_RESULT_SKIPPED
+        else:
+            category = SYNC_RESULT_SUCCESS
+    elif result.get("status", "") == "skipped":
+        # 无模板 / 语义异常 / 并发占用: 需要人工处理, 不算失败
+        category = SYNC_RESULT_SKIPPED
+    else:
+        category = SYNC_RESULT_FAILED
+
+    return category, source_rows, imported, quarantined
+
+
+def derive_row_counters(
+    total_rows: int, valid_rows: int, quarantined_rows: int
+) -> tuple[int, int]:
+    """由行数总量派生 error_rows 与 processed_rows。
+
+    error_rows: 读进来但没进库的行数(去重挡下 + 未入库)
+    processed_rows: 已完成判定的行数
+    """
+    error_rows = max(0, total_rows - valid_rows - quarantined_rows)
+    processed_rows = valid_rows + quarantined_rows + error_rows
+    return error_rows, processed_rows
+
+
 # ── 就绪判定缓存 ─────────────────────────────────────────────────────
 #
 # 「这个文件能不能自动同步」要**全量解析 xls + 逐列比对表头**才算得出来，
@@ -283,6 +360,54 @@ class DataSyncService:
     def _mark_file_failed(catalog_file: CatalogFile, message: Optional[str]) -> None:
         catalog_file.status = "failed"
         catalog_file.error_message = message or "未知错误"
+
+    # [*] 2026-12-15新增: processing 占用记录与僵尸回收。
+    #
+    #     背景: 置 processing 之后, 若进程被杀 / 任务超时 / 容器重启,
+    #     异常处理分支**不会执行**, 文件会永久卡在 processing;
+    #     而「文件正在处理中」分支无条件跳过, 后续同步再也进不去 ——
+    #     auto_ingest 看门狗只回收带 auto_ingest 元数据的文件, 普通同步文件救不回来。
+    #
+    #     做法: 置 processing 时记录起始时间; 再次遇到 processing 时,
+    #     占用超过阈值即判定为僵尸占用并回收重试。
+    #     阈值与 scheduled_tasks._recover_stale_auto_ingest_records(timeout_minutes=45) 对齐。
+    STALE_PROCESSING_MINUTES = 45
+
+    @staticmethod
+    def _record_sync_claim(catalog_file: CatalogFile, task_id: Optional[str]) -> None:
+        """记录 processing 占用起始时间, 供僵尸占用回收判定。"""
+        meta = (
+            dict(catalog_file.file_metadata)
+            if isinstance(catalog_file.file_metadata, dict)
+            else {}
+        )
+        meta["sync_claim"] = {
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "task_id": task_id,
+        }
+        catalog_file.file_metadata = meta
+
+    @staticmethod
+    def _is_stale_processing_claim(sync_claim: Any) -> bool:
+        """判断 processing 占用是否已经僵尸(超过阈值)。
+
+        没有起始时间(历史残留或旧流程)时一律返回 False —— 保守, 不回收,
+        避免把「真在处理」误判成僵尸, 导致两个进程同时处理同一个文件。
+        """
+        if not isinstance(sync_claim, dict):
+            return False
+        started_at = sync_claim.get("started_at")
+        if not started_at:
+            return False
+        try:
+            started = datetime.fromisoformat(str(started_at))
+        except (TypeError, ValueError):
+            return False
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - started) > timedelta(
+            minutes=DataSyncService.STALE_PROCESSING_MINUTES
+        )
 
     @staticmethod
     def _mark_file_ingested(catalog_file: CatalogFile) -> None:
@@ -844,7 +969,10 @@ class DataSyncService:
                     "file_id": file_id,
                     "file_name": catalog_file.file_name,
                     "status": "skipped",
-                    "message": f"鏂囦欢璇箟寮傚父: {semantic_validation.reason}",
+                    # [*] 2026-12-15: 原本是双重编码乱码(UTF-8 中文被按 GBK 解码),
+                    #     用户可见的同步结果消息会显示成乱码。
+                    #     还原依据: data_sync_file_state_service.py:498 的 reason="文件语义异常"。
+                    "message": f"文件语义异常: {semantic_validation.reason}",
                     "skip_reason": semantic_validation.reason,
                     "semantic_anomaly_type": semantic_validation.reason,
                 }
@@ -861,11 +989,28 @@ class DataSyncService:
                     else {}
                 )
                 claimed_task_id = auto_meta.get("current_task_id")
+                sync_claim = (
+                    file_meta.get("sync_claim")
+                    if isinstance(file_meta.get("sync_claim"), dict)
+                    else {}
+                )
                 if task_id and claimed_task_id == task_id:
                     logger.info(
                         "[DataSync] continuing claimed auto-ingest file: file_id=%s, task_id=%s",
                         file_id,
                         task_id,
+                    )
+                elif self._is_stale_processing_claim(sync_claim):
+                    # [*] 2026-12-15: 僵尸占用回收 —— 占用已超过阈值,
+                    #     原进程不可能还在处理(异常分支没执行, 说明它没活下来),
+                    #     回收后继续走下面的流程(会重新置 processing 并刷新占用记录)。
+                    logger.warning(
+                        "[DataSync] 回收僵尸 processing 占用: file_id=%s, started_at=%s, "
+                        "task_id=%s, 阈值=%s 分钟",
+                        file_id,
+                        sync_claim.get("started_at"),
+                        sync_claim.get("task_id"),
+                        self.STALE_PROCESSING_MINUTES,
                     )
                 else:
                     return {
@@ -1003,6 +1148,8 @@ class DataSyncService:
 
             # 4. 设置processing状态(防止并发)
             catalog_file.status = "processing"
+            # [*] 2026-12-15: 记录占用起始时间, 供僵尸占用回收判定(见 _record_sync_claim)
+            self._record_sync_claim(catalog_file, task_id)
             await self.db.commit()
 
             # 5. 预览文件(复用ExcelParser)[*] **v4.6.0重构:严格执行模板表头行**
@@ -1572,8 +1719,16 @@ class DataSyncService:
                     or "数据入库失败(未提供错误信息)",  # [*] v4.15.0修复:确保有错误消息
                     "staged": result.get("staged", 0),
                     "imported": result.get("imported", 0),
+                    # [*] 2026-12-15: 源文件解析行数(不含表头), 与 imported 区分。
+                    #     行数维度对账: source_rows 是"文件里有多少行",
+                    #     imported 是"真正进了库多少行", 差值即损耗。
+                    "source_rows": result.get("source_rows", 0),
                     "quarantined": result.get("quarantined", 0),
                     "skipped": result.get("skipped", False),  # [*] 新增:传递skipped标志
+                    # [*] 2026-12-15: 透传 skip_reason。
+                    #     批量同步层要靠它区分「已入库跳过 / 全部重复 / 空文件」,
+                    #     此前该键从未被带出, 导致调用方的跳过分类始终失准。
+                    "skip_reason": result.get("skip_reason"),
                     "sync_mode": sync_mode,
                     "import_stats": result.get(
                         "import_stats"

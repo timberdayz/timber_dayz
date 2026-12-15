@@ -277,7 +277,14 @@ def sync_batch_task(
             await progress_tracker.update_task(task_id, {"status": "processing"})
 
             # 并发控制(使用信号量限制并发数)
-            from backend.services.data_sync_service import DataSyncService
+            from backend.services.data_sync_service import (
+                DataSyncService,
+                SYNC_RESULT_FAILED,
+                SYNC_RESULT_SKIPPED,
+                SYNC_RESULT_SUCCESS,
+                classify_sync_result,
+                derive_row_counters,
+            )
 
             semaphore = asyncio.Semaphore(max_concurrent)
 
@@ -320,13 +327,31 @@ def sync_batch_task(
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             # 处理结果
+            # [*] 2026-12-15新增: 文件级计数与行数计数在此统一口径,
+            #     与 ``process_batch_sync_background``(Celery 不可用时的降级路径)保持一致。
+            #
+            #     文件级口径:
+            #       success_files —— 文件处理成功, 数据已入库(含 UPSERT 更新)
+            #       skipped_files —— 文件被跳过(已入库/空文件/全部重复/并发占用/待人工建模板)
+            #       failed_files  —— 文件处理失败(表头漂移/入库失败/未预期异常)
+            #
+            #     行级口径(全部来自真实数据, 不做推算):
+            #       total_rows       —— 源文件解析出的数据行数合计
+            #       valid_rows       —— 真正写入/更新事实表的行数
+            #       quarantined_rows —— 被隔离的行数(DSS 架构下恒为 0)
+            #       error_rows       —— 读进来但没进库的行数(去重挡下 + 未入库)
+            #       processed_rows   —— 已完成判定的行数(= total_rows)
             processed_files = 0
             success_files = 0
             failed_files = 0
             skipped_files = 0
+            total_rows = 0
+            valid_rows = 0
+            quarantined_rows = 0
 
             for i, result in enumerate(results):
                 fid = file_ids[i]
+                current_file = ""
 
                 if isinstance(result, Exception):
                     processed_files += 1
@@ -335,10 +360,25 @@ def sync_batch_task(
                     await progress_tracker.add_error(task_id, error_msg)
                 else:
                     processed_files += 1
-                    status = result.get("status", "")
-                    if result.get("success"):
+                    current_file = result.get("file_name", "") or ""
+
+                    # 文件级分类与行数口径统一由 classify_sync_result 给出,
+                    # 与降级路径(process_batch_sync_background)同源。
+                    (
+                        category,
+                        file_source_rows,
+                        file_imported,
+                        file_quarantined,
+                    ) = classify_sync_result(result)
+
+                    # 行数累计(先于分类: 失败文件已解析出的行数也要计入总量)
+                    total_rows += file_source_rows
+                    valid_rows += file_imported
+                    quarantined_rows += file_quarantined
+
+                    if category == SYNC_RESULT_SUCCESS:
                         success_files += 1
-                    elif status == "skipped":
+                    elif category == SYNC_RESULT_SKIPPED:
                         skipped_files += 1
                     else:
                         failed_files += 1
@@ -347,10 +387,27 @@ def sync_batch_task(
                             task_id, f"文件{fid}: {error_msg}"
                         )
 
+                # 读进来但没进库的行数(去重挡下 + 入库失败)
+                error_rows, processed_rows = derive_row_counters(
+                    total_rows, valid_rows, quarantined_rows
+                )
+
                 # 更新进度
                 await progress_tracker.update_task(
                     task_id,
-                    {"processed_files": processed_files, "status": "processing"},
+                    {
+                        "processed_files": processed_files,
+                        "success_files": success_files,
+                        "failed_files": failed_files,
+                        "skipped_files": skipped_files,
+                        "total_rows": total_rows,
+                        "processed_rows": processed_rows,
+                        "valid_rows": valid_rows,
+                        "error_rows": error_rows,
+                        "quarantined_rows": quarantined_rows,
+                        "current_file": current_file,
+                        "status": "processing",
+                    },
                 )
 
             # 超时检查函数
@@ -522,12 +579,22 @@ def sync_batch_task(
                             f"[CeleryTask] 写时失效 Dashboard 缓存失败: {inv_err}"
                         )
 
+            final_error_rows, final_processed_rows = derive_row_counters(
+                total_rows, valid_rows, quarantined_rows
+            )
+
             return {
                 "success": failed_files == 0,
                 "processed_files": processed_files,
                 "success_files": success_files,
                 "failed_files": failed_files,
                 "skipped_files": skipped_files,
+                # [*] 2026-12-15新增: 行数维度结果一并返回, 供调用方与对账使用
+                "total_rows": total_rows,
+                "valid_rows": valid_rows,
+                "error_rows": final_error_rows,
+                "quarantined_rows": quarantined_rows,
+                "processed_rows": final_processed_rows,
             }
 
         except Exception as e:

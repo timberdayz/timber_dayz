@@ -31,7 +31,12 @@ class SyncProgressTracker:
     """Data-sync progress compatibility adapter backed by task center."""
 
     TASK_FAMILY = "data_sync"
-    AUTO_INGEST_TERMINAL_STATUSES = {"completed", "partial_success", "failed", "cancelled"}
+    AUTO_INGEST_TERMINAL_STATUSES = {
+        "completed",
+        "partial_success",
+        "failed",
+        "cancelled",
+    }
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -77,14 +82,20 @@ class SyncProgressTracker:
                     "task_details": {},
                 },
             )
-            logger.info("[SyncProgress] Created task %s: %s files", task_id, total_files)
+            logger.info(
+                "[SyncProgress] Created task %s: %s files", task_id, total_files
+            )
             return self._task_to_dict(task)
         except Exception as e:
-            logger.error("[SyncProgress] Failed to create task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to create task %s: %s", task_id, e, exc_info=True
+            )
             await self.db.rollback()
             raise
 
-    async def update_task(self, task_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+    async def update_task(
+        self, task_id: str, updates: Dict[str, Any]
+    ) -> Dict[str, Any]:
         try:
             current = await self.task_center.get_task(task_id)
             if not current:
@@ -94,7 +105,9 @@ class SyncProgressTracker:
             updated = await self.task_center.update_task(task_id, **payload)
             return self._task_to_dict(updated)
         except Exception as e:
-            logger.error("[SyncProgress] Failed to update task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to update task %s: %s", task_id, e, exc_info=True
+            )
             await self.db.rollback()
             raise
 
@@ -113,7 +126,12 @@ class SyncProgressTracker:
             )
             return self._task_to_dict(updated)
         except Exception as e:
-            logger.error("[SyncProgress] Failed to set runner for task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to set runner for task %s: %s",
+                task_id,
+                e,
+                exc_info=True,
+            )
             await self.db.rollback()
             raise
 
@@ -209,7 +227,12 @@ class SyncProgressTracker:
             )
             return self._task_to_dict(updated)
         except Exception as e:
-            logger.error("[SyncProgress] Failed to complete task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to complete task %s: %s",
+                task_id,
+                e,
+                exc_info=True,
+            )
             await self.db.rollback()
             raise
 
@@ -236,7 +259,12 @@ class SyncProgressTracker:
                 details_json=details,
             )
         except Exception as e:
-            logger.error("[SyncProgress] Failed to add error to task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to add error to task %s: %s",
+                task_id,
+                e,
+                exc_info=True,
+            )
             await self.db.rollback()
 
     async def add_warning(self, task_id: str, warning: str) -> None:
@@ -257,7 +285,12 @@ class SyncProgressTracker:
 
             await self.task_center.update_task(task_id, details_json=details)
         except Exception as e:
-            logger.error("[SyncProgress] Failed to add warning to task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to add warning to task %s: %s",
+                task_id,
+                e,
+                exc_info=True,
+            )
             await self.db.rollback()
 
     async def list_tasks(
@@ -274,7 +307,9 @@ class SyncProgressTracker:
             normalized_rows: list[dict[str, Any]] = []
             for row in rows:
                 normalized = await self._reconcile_runner_state(row)
-                legacy_status = self._task_center_status_to_legacy(normalized.get("status"))
+                legacy_status = self._task_center_status_to_legacy(
+                    normalized.get("status")
+                )
                 if status and legacy_status != status:
                     continue
                 normalized_rows.append(self._task_to_dict(normalized))
@@ -290,7 +325,9 @@ class SyncProgressTracker:
                 logger.info("[SyncProgress] Deleted task %s", task_id)
             return deleted
         except Exception as e:
-            logger.error("[SyncProgress] Failed to delete task %s: %s", task_id, e, exc_info=True)
+            logger.error(
+                "[SyncProgress] Failed to delete task %s: %s", task_id, e, exc_info=True
+            )
             await self.db.rollback()
             return False
 
@@ -372,7 +409,9 @@ class SyncProgressTracker:
         file_last_status: str,
         file_error_message: str,
     ) -> int:
-        result = await self.db.execute(select(CatalogFile).where(CatalogFile.status == "processing"))
+        result = await self.db.execute(
+            select(CatalogFile).where(CatalogFile.status == "processing")
+        )
         files = result.scalars().all()
         recovered_count = 0
         recovered_at = datetime.now(timezone.utc).isoformat()
@@ -415,6 +454,14 @@ class SyncProgressTracker:
             "valid_rows": "valid_rows",
             "error_rows": "error_rows",
             "quarantined_rows": "quarantined_rows",
+            # [*] 2026-12-15新增: 文件级计数的 legacy 键 -> task center 原生列。
+            #     这三个键此前不在映射表里, 调用方即使统计出了
+            #     成功/失败/跳过数, 传入后也会被**静默丢弃** ——
+            #     任务中心里 success_items/failed_items/skipped_items 永远是 0,
+            #     批量同步任务列表因此拿不到任何文件级结果。
+            "success_files": "success_items",
+            "failed_files": "failed_items",
+            "skipped_files": "skipped_items",
         }
         for legacy_key, task_center_key in field_map.items():
             if legacy_key in updates:
@@ -429,23 +476,43 @@ class SyncProgressTracker:
         if "task_details" in updates:
             current_task_details = details.get("task_details", {})
             new_task_details = updates["task_details"]
-            if isinstance(current_task_details, dict) and isinstance(new_task_details, dict):
+            if isinstance(current_task_details, dict) and isinstance(
+                new_task_details, dict
+            ):
                 details["task_details"] = {**current_task_details, **new_task_details}
             else:
                 details["task_details"] = new_task_details
+
+        # [*] 2026-12-15新增: 文件级计数在 legacy 响应字段与 task center 原生列之间同源。
+        #     ``_task_to_dict`` 的 success_files/failed_files/skipped_files 读的是
+        #     ``details_json.task_details``, 而原生列读的是 success_items 等 ——
+        #     两边必须由同一次 update 写入, 否则前端列表与任务中心会各说各话。
+        legacy_file_counters = {
+            legacy_key: updates[legacy_key]
+            for legacy_key in ("success_files", "failed_files", "skipped_files")
+            if legacy_key in updates
+        }
+        if legacy_file_counters:
+            merged_task_details = dict(details.get("task_details", {}))
+            merged_task_details.update(legacy_file_counters)
+            details["task_details"] = merged_task_details
 
         if "row_progress" in updates:
             details["row_progress"] = updates["row_progress"]
 
         total_items = payload.get("total_items", current.get("total_items", 0)) or 0
-        processed_items = payload.get("processed_items", current.get("processed_items", 0)) or 0
+        processed_items = (
+            payload.get("processed_items", current.get("processed_items", 0)) or 0
+        )
         if "file_progress" in updates:
             payload["progress_percent"] = updates["file_progress"]
         elif total_items > 0:
             payload["progress_percent"] = round(processed_items / total_items * 100, 2)
 
         total_rows = payload.get("total_rows", current.get("total_rows", 0)) or 0
-        processed_rows = payload.get("processed_rows", current.get("processed_rows", 0)) or 0
+        processed_rows = (
+            payload.get("processed_rows", current.get("processed_rows", 0)) or 0
+        )
         if "row_progress" not in details and total_rows > 0:
             details["row_progress"] = round(processed_rows / total_rows * 100, 2)
         elif total_rows > 0 and "processed_rows" in payload:
@@ -490,11 +557,14 @@ class SyncProgressTracker:
             "finished_at": task.get("finished_at"),
             "current_item": task.get("current_item"),
             "error_summary": task.get("error_summary"),
-            "start_time": format_datetime(task.get("started_at") or task.get("created_at")),
+            "start_time": format_datetime(
+                task.get("started_at") or task.get("created_at")
+            ),
             "end_time": format_datetime(task.get("finished_at")),
             "updated_at": format_datetime(task.get("updated_at")),
             "errors": errors,
-            "message": details.get("message") or self._extract_message_from_errors(errors),
+            "message": details.get("message")
+            or self._extract_message_from_errors(errors),
             "warnings": warnings,
             "task_details": task_details,
             "success_files": task_details.get("success_files", 0),
@@ -537,7 +607,9 @@ class SyncProgressTracker:
             return None
         return {"running": "processing"}.get(status, status)
 
-    def _extract_message_from_errors(self, errors: List[Dict[str, Any]]) -> Optional[str]:
+    def _extract_message_from_errors(
+        self, errors: List[Dict[str, Any]]
+    ) -> Optional[str]:
         if not errors:
             return None
 
@@ -597,22 +669,37 @@ class SyncProgressTracker:
             task_details = dict(details.get("task_details", {}))
             if isinstance(result_payload, dict):
                 payload_status = str(result_payload.get("status") or "").strip().lower()
-                payload_success = bool(result_payload.get("success", payload_status not in {"failed", "error"}))
+                payload_success = bool(
+                    result_payload.get(
+                        "success", payload_status not in {"failed", "error"}
+                    )
+                )
                 update_payload["status"] = "completed" if payload_success else "failed"
                 update_payload["finished_at"] = datetime.now(timezone.utc)
                 task_details.update(
                     {
-                        "success_files": result_payload.get("success_files", task_details.get("success_files", 0)),
-                        "failed_files": result_payload.get("failed_files", task_details.get("failed_files", 0)),
-                        "skipped_files": result_payload.get("skipped_files", task_details.get("skipped_files", 0)),
+                        "success_files": result_payload.get(
+                            "success_files", task_details.get("success_files", 0)
+                        ),
+                        "failed_files": result_payload.get(
+                            "failed_files", task_details.get("failed_files", 0)
+                        ),
+                        "skipped_files": result_payload.get(
+                            "skipped_files", task_details.get("skipped_files", 0)
+                        ),
                     }
                 )
                 if "processed_files" in result_payload:
-                    update_payload["processed_items"] = result_payload.get("processed_files") or 0
+                    update_payload["processed_items"] = (
+                        result_payload.get("processed_files") or 0
+                    )
                 if "message" in result_payload and result_payload.get("message"):
                     details["message"] = result_payload.get("message")
                 if not payload_success:
-                    error_message = str(result_payload.get("message") or "Celery task returned failed result")
+                    error_message = str(
+                        result_payload.get("message")
+                        or "Celery task returned failed result"
+                    )
                     update_payload["error_summary"] = error_message
                     details["message"] = error_message
                     errors = list(details.get("errors", []))

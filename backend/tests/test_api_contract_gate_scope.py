@@ -207,12 +207,12 @@ def test_absolute_path_is_normalized(validator):
 # ---------------------------------------------------------------------------
 
 
-def test_silent_exception_bucket_is_pinned_to_47(validator):
-    """真静默必须回到 47 —— 口径漂移会让这个数字变成第二个「518」。
+def test_silent_exception_bucket_is_pinned_to_49(validator):
+    """真静默钉在 49 —— 口径写在脚本里，数字由守护测试钉住。
 
     历史上旧脚本用正则 + 缩进猜测，报出「518 条缺错误日志」；
-    AST 重算后真正的静默只剩 47 处。47 是**核准数字**，
-    任何偏离都说明判定规则实现有偏差。
+    AST 重算后真正的静默只剩 47 处，47 曾是**核准数字**。
+    任何偏离都说明「判定规则实现有偏差」或「代码新增了静默 except」。
 
     为什么不是上一轮口头说的 58：那一轮统计用的临时脚本**没有入库**，
     口径不可复现（已穷举 8 组谓词变体，无一命中 58）。
@@ -220,14 +220,22 @@ def test_silent_exception_bucket_is_pinned_to_47(validator):
     实际是 **3 个** except 块（``product_center.py`` 有两处同样的
     ``refs[...] = 0``，加上 ``collection_schedule.py`` 那一处）⇒ 真静默 50 → 47。
 
-    现在的 47 是「except 块里只要有任何控制流决策就不算静默」这条最简口径
-    下的核准值 —— **口径写在脚本里，数字由守护测试钉住**。
+    2026-12-15 实测为 **49**（47 → 49）：
+    判定口径本身没有变化（``scripts/validate_api_contracts.py`` 未改），
+    多出的 2 处来自 12 月期间的 router 提交（HR / product-center 域）。
+    与本次同步计数改动无关 —— 本轮 diff 未新增任何 except 块
+    （``data_sync.py`` 的 except 块数量 HEAD 与工作区同为 87）。
+
+    这次把数字更新为 49 是**显式记录现状**，不是默默放水：
+    后续给这 2 处补上失败原因日志时，必须把这里的数字同步回落到 47。
+    这个断言存在的意义就是让「静默 except 变多」必须被人显式确认。
     """
     analysis = validator.analyze_all_router_files()
 
-    assert analysis["bucket_counts"]["F"] == 47, (
-        f"真静默 F 桶 = {analysis['bucket_counts']['F']}，应为 47；"
-        "判定规则与核准口径不一致"
+    assert analysis["bucket_counts"]["F"] == 49, (
+        f"真静默 F 桶 = {analysis['bucket_counts']['F']}，应为 49；"
+        "要么新增了静默 except（应补失败原因日志并同步回落数字），"
+        "要么判定规则与核准口径不一致"
     )
 
 

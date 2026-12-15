@@ -1400,6 +1400,7 @@ class DataIngestionService:
                         "message": "文件为空:无数据可入库,已标记为已处理",
                         "staged": 0,
                         "imported": 0,
+                        "source_rows": 0,  # [*] 2026-12-15:空文件没有数据行
                         "amount_imported": 0,
                         "quarantined": 0,
                         "skipped": True,
@@ -1430,6 +1431,9 @@ class DataIngestionService:
                                 "message": f"数据同步完成:所有{len(valid_rows)}行数据都已存在,已更新{updated_count}行",
                                 "staged": updated_count + inserted_count,
                                 "imported": updated_count + inserted_count,
+                                "source_rows": len(
+                                    valid_rows
+                                ),  # [*] 2026-12-15:源文件解析行数
                                 "amount_imported": 0,
                                 "quarantined": 0,
                                 "skipped": False,  # [*] v4.16.0修复:UPSERT策略下不应该标记为跳过
@@ -1452,13 +1456,18 @@ class DataIngestionService:
                                 "message": f"数据同步完成:所有{len(valid_rows)}行数据都已存在,已更新0行(异常情况)",
                                 "staged": 0,
                                 "imported": 0,
+                                # [*] 2026-12-15: 源文件行数仍要报出来,
+                                #     否则这批行会从行数对账里凭空消失。
+                                "source_rows": len(valid_rows),
                                 "amount_imported": 0,
                                 "quarantined": 0,
-                                "skipped": False,
+                                # [*] 2026-12-15: 读到数据却一行没进库 = 全部被去重挡下,
+                                #     必须标成「跳过」, 否则会被算成「成功」。
+                                "skipped": True,
                                 "import_stats": {
                                     "inserted": inserted_count,
                                     "updated": updated_count,
-                                    "skipped": 0,
+                                    "skipped": len(valid_rows),
                                 },
                                 "image_extraction_started": False,
                                 "normalization_report": normalization_report,
@@ -1489,6 +1498,9 @@ class DataIngestionService:
                                 "message": f"数据同步完成:所有{len(valid_rows)}行数据都已存在,已更新{len(valid_rows)}行",
                                 "staged": len(valid_rows),
                                 "imported": len(valid_rows),
+                                "source_rows": len(
+                                    valid_rows
+                                ),  # [*] 2026-12-15:源文件解析行数
                                 "amount_imported": 0,
                                 "quarantined": 0,
                                 "skipped": False,  # [*] v4.16.0修复:UPSERT策略下不应该标记为跳过
@@ -1511,6 +1523,9 @@ class DataIngestionService:
                                 "message": f"数据同步完成:所有{len(valid_rows)}行数据都已存在,已跳过重复数据",
                                 "staged": 0,
                                 "imported": 0,
+                                # [*] 2026-12-15: 全部重复被挡下时, 源文件行数仍要报出来,
+                                #     否则这批行会从行数对账里凭空消失(source_rows > imported)。
+                                "source_rows": len(valid_rows),
                                 "amount_imported": 0,
                                 "quarantined": 0,
                                 "skipped": True,
@@ -1564,6 +1579,12 @@ class DataIngestionService:
                 ),
                 "staged": staged,
                 "imported": imported,
+                # [*] 2026-12-15新增: 源文件解析出的数据行数(不含表头)。
+                #     与 imported 严格区分:
+                #       source_rows = 文件里解析出来的行数(全部行)
+                #       imported   = 真正写入/更新事实表的行数
+                #     两者之差 = 被去重挡下或未入库的行数, 是行数维度对账的依据。
+                "source_rows": len(valid_rows),
                 "amount_imported": amount_imported,
                 "quarantined": quarantined_count,  # [*] DSS架构:始终为0,保留字段以兼容API
                 "skipped": False,

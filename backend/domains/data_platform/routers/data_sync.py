@@ -34,7 +34,14 @@ from backend.models.database import (
     AsyncSessionLocal,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from backend.services.data_sync_service import DataSyncService
+from backend.services.data_sync_service import (
+    DataSyncService,
+    SYNC_RESULT_FAILED,
+    SYNC_RESULT_SKIPPED,
+    SYNC_RESULT_SUCCESS,
+    classify_sync_result,
+    derive_row_counters,
+)
 from backend.services.data_sync_cache_key import build_template_status_cache_key
 from backend.services.data_sync_status_semantics import governance_status_for
 from backend.services.data_sync_file_state_service import (
@@ -2011,61 +2018,49 @@ async def process_batch_sync_background(
                 # 正常结果
                 processed_files += 1
 
+                # 文件级分类与行数口径统一由 classify_sync_result 给出,
+                # 与 Celery 路径(backend/tasks/data_sync_tasks.py)同源。
+                (
+                    category,
+                    file_source_rows,
+                    file_imported,
+                    file_quarantined,
+                ) = classify_sync_result(result)
+
                 # 累计行数统计
-                total_rows += (
-                    result.get("staged", 0)
-                    + result.get("imported", 0)
-                    + result.get("quarantined", 0)
-                )
-                valid_rows += result.get("imported", 0)
-                quarantined_rows += result.get("quarantined", 0)
+                # [*] 2026-12-15修正: total_rows 取**源文件解析出的行数**(source_rows),
+                #     不再把 staged 与 imported 相加 ——
+                #     DSS 架构下 staged 与 imported 是同一批行的两个阶段
+                #     (data_ingestion_service: staged = imported),
+                #     相加会把行数**双倍计数**(实测 1800 行会被记成 3600)。
+                total_rows += file_source_rows
+                valid_rows += file_imported
+                quarantined_rows += file_quarantined
 
-                if result.get("success"):
-                    # [*] v4.15.0增强:区分INSERT策略的跳过和UPSERT策略的更新
-                    skip_reason = result.get("skip_reason", "")
-
-                    # 检查是否是已入库文件跳过
-                    if skip_reason == "file_already_ingested":
+                if category == SYNC_RESULT_SUCCESS:
+                    success_files += 1
+                    import_stats = result.get("import_stats") or {}
+                    if import_stats.get("updated", 0) > 0:
+                        # UPSERT策略:有更新的文件统计为成功(更新)
+                        logger.info(
+                            f"[BackgroundTask] [v4.15.0] 文件{file_name}({file_id})使用UPSERT策略: "
+                            f"新插入{import_stats.get('inserted', 0)}行,更新{import_stats.get('updated', 0)}行"
+                        )
+                elif category == SYNC_RESULT_SKIPPED:
+                    skipped_files += 1
+                    if result.get("skip_reason") == "file_already_ingested":
                         # 已入库文件:统计为跳过(不是失败)
-                        skipped_files += 1
                         logger.info(
                             f"[BackgroundTask] [v4.15.0] 文件{file_name}({file_id})已入库,跳过同步"
                         )
                     else:
-                        import_stats = result.get("import_stats")
-                        if import_stats and import_stats.get("updated", 0) > 0:
-                            # UPSERT策略:有更新的文件统计为成功(更新)
-                            success_files += 1
-                            logger.info(
-                                f"[BackgroundTask] [v4.15.0] 文件{file_name}({file_id})使用UPSERT策略: "
-                                f"新插入{import_stats.get('inserted', 0)}行,更新{import_stats.get('updated', 0)}行"
-                            )
-                        elif result.get("skipped", False):
-                            # [*] v4.16.0更新:检查是否有更新统计信息(UPSERT策略)
-                            import_stats = result.get("import_stats", {})
-                            updated_count = (
-                                import_stats.get("updated", 0) if import_stats else 0
-                            )
-
-                            if updated_count > 0:
-                                # UPSERT策略:有更新,统计为成功(更新)
-                                success_files += 1
-                                logger.info(
-                                    f"[BackgroundTask] [v4.16.0] 文件{file_name}({file_id})使用UPSERT策略: "
-                                    f"所有数据都已存在,已更新{updated_count}行"
-                                )
-                            else:
-                                # INSERT策略或异常情况:全部数据重复,统计为跳过
-                                skipped_files += 1
-                                logger.info(
-                                    f"[BackgroundTask] 文件{file_name}({file_id})所有数据都已存在,已跳过重复数据"
-                                )
-                        else:
-                            # 正常插入
-                            success_files += 1
+                        # 空文件 / 全部数据重复 / 待人工处理
+                        logger.info(
+                            f"[BackgroundTask] 文件{file_name}({file_id})已跳过"
+                            f"(原因: {result.get('skip_reason') or '无需处理'})"
+                        )
                 else:
                     failed_files += 1
-                    error_rows += result.get("staged", 0)
 
                     # [*] v4.15.0修复:获取详细的错误消息
                     error_message = result.get("message")
@@ -2081,20 +2076,32 @@ async def process_batch_sync_background(
                     await progress_tracker.add_error(task_id, error_msg)
                     logger.error(f"[BackgroundTask] {error_msg}")
 
-                # 更新进度(将跳过文件数存储在task_details中)(异步)
-                task_details = {"skipped_files": skipped_files}
+                # [*] 2026-12-15: 读进来但没进库的行数(去重挡下 + 未入库)
+                error_rows, processed_rows = derive_row_counters(
+                    total_rows, valid_rows, quarantined_rows
+                )
+
+                # 更新进度(将文件级计数存储在task_details中)(异步)
+                task_details = {
+                    "success_files": success_files,
+                    "failed_files": failed_files,
+                    "skipped_files": skipped_files,
+                }
                 await progress_tracker.update_task(
                     task_id,
                     {
                         "processed_files": processed_files,
+                        "success_files": success_files,
+                        "failed_files": failed_files,
+                        "skipped_files": skipped_files,
                         "total_rows": total_rows,
-                        "processed_rows": valid_rows + quarantined_rows + error_rows,
+                        "processed_rows": processed_rows,
                         "valid_rows": valid_rows,
                         "quarantined_rows": quarantined_rows,
                         "error_rows": error_rows,
                         "current_file": file_name,
                         "status": "processing",
-                        "task_details": task_details,  # [*] 新增:存储跳过文件数
+                        "task_details": task_details,  # [*] 新增:存储文件级计数
                     },
                 )
 
