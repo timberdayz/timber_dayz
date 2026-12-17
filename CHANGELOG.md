@@ -76,6 +76,14 @@
 - 核心集 86 passed；前端 node 测试 **696 全通过**；`npx vite build` 通过（10.5s）；
   `scripts/verify_architecture_ssot.py` 4/4 PASS；ruff 全过；根契约清单 29 passed。
 - 新增守护：`backend/tests/test_hr_settlement_preview_visibility.py`（预览可见性 + 缓存失效）。
+- **本地发版门禁**：`scripts/verify_release_local.py` 的功能步骤全过（发布 tag 生成校验 / 远程部署契约 /
+  角色完整性 / 生产 env / 迁移两段式 / ORM↔库漂移体检 186 张表 / compose config / 云同步校验 + 快照演练，
+  `--allow-skip` 演练按本机链规则跳过）⇒ exit 0。
+  ⚠️ **唯一失败的是本机 Docker 镜像构建这一步**：`Dockerfile.frontend` 的
+  `apk add --no-cache python3 make g++` 拉 Alpine CDN 时报 `I/O error` / `TLS: unspecified error`
+  —— 本机到该 CDN 的链路抖动，**与本批改动无关**（本批未改任何 Dockerfile 与依赖锁文件；
+  同一 Dockerfile 在 v7.46.0 的 CI 构建中通过）⇒ **镜像构建以 CI 流水线为准**，
+  CI 构建失败会在触碰生产之前中止发布。
 
 ### 五、口径与决策留档
 

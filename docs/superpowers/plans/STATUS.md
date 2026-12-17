@@ -66,6 +66,11 @@
     已用 `git show HEAD:` 核对确认与本批无关，按上线前规则不越界修）；核心集 86 passed；
     前端 node 测试 696 全通过；`npx vite build` 通过；`verify_architecture_ssot.py` 4/4 PASS；ruff 全过。
   - **无迁移、无生产数据写入**；回滚 = revert 本批两个提交（`30b48ecb` / `06a8749e`）。
+  - **本地发版门禁**：功能步骤全过（发布 tag 校验 / 远程部署契约 / 角色完整性 / 生产 env / 迁移两段式 /
+    ORM 漂移体检 186 张表 / compose config / 云同步校验 + 快照演练）⇒ exit 0；
+    ⚠️ **本机 Docker 镜像构建一步失败**（`Dockerfile.frontend` 的 `apk add` 拉 Alpine CDN 报 I/O / TLS 错误，
+    **与本批无关**：本批未改任何 Dockerfile 与依赖锁文件）⇒ 镜像构建以 CI 流水线为准，
+    CI 构建失败会在触碰生产前中止发布。
   - ⚠️ **11 月要出数仍需业务动作**：必须先完成人力成本分摊、生成并锁定利润基数快照
     （生产 2026-11 仅 shopee 1 行快照且未锁定，`finance.employee_labor_cost_allocations` 整表 0 行）。
     运营动作见 `docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4.1。
