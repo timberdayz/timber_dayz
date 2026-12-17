@@ -105,6 +105,26 @@
   两批的段落仍标「未发布」（那两批只打了 tag，没走发版准备提交）⇒ 属既有台账债，记账到 V2。
 - `VERSION` 曾漂移在 v7.43.0（v7.44~v7.46 未升版）⇒ 本批随 tag 同步升到 **v7.47.0**。
 
+### 八、发布证据（2026-12-17 实测）
+
+- **流水线 run `50050383331` 全绿**：check-config ✓ 3s / Validate Data Flow (Release Gate) ✓ 1m40s /
+  Build and Push Images (Release Tag) ✓ 6m7s / Deploy to Production (Tag Release) ✓ 5m22s。
+- **生产 7 容器全 healthy**；应用容器镜像全部 `v7.47.0`（backend / frontend / celery-worker / celery-beat）；
+  内外网 `/api/healthz/ready` 均 = ready / **v7.47.0** / database=connected / dashboard=ready。
+- **视图重建**：`deploy-logs/rebuild_views_20261217_202502.log` ⇒ 成功 **35** 个、失败 **0** 个、
+  自愈重建物化视图 1 个（`semantic.fact_analytics_atomic_mv`）。
+- **产物确实含本批代码**：前端 `ShopAssignment-80877957.js` 含 `profit_basis_reference_amount`、
+  `ShopAssignment-754dcce8.css` 含 `person-cell-name`；后端 `profit_basis_service.py:42` 有
+  `load_current_basis_rows`，`hr_commission.py` 新字段 15 处、`_invalidate_hr_statistics_cache` 7 处。
+- **无数据写入复核（只读 SQL）**：`finance.shop_profit_basis` 仍 **1 行**（2026-11 / shopee / 5,946.38 /
+  未锁定 / `missing_labor_allocation`）、`finance.employee_labor_cost_allocations` 仍 **0 行**、
+  `a_class.employee_shop_assignments` 仍 **2 行**（`EMP260011` 两条 tiktok 归属，比例 0.3，active）、
+  `a_class.shop_commission_config` 仍 **2 行** ⇒ 本批零数据写入。
+- **nginx 最近 2000 条日志 5xx = 0**。
+- ⚠️ **11 月 tiktok 两店仍无快照**（`finance.shop_profit_basis` 只有 shopee 1 行）⇒ 归属页「预计提成」
+  仍为 0，这是**口径正确**的结果：必须先做人力成本分摊并生成、锁定快照，提成金额才会出现。
+  运营动作见 `docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4.1。
+
 ## [未发布] - 费用管理页店铺列可读性与术语统一（租户 → 主账号）
 
 > 起因：费用管理页截图里大量店铺名显示不全（`ZEWEI_T…`），且把主账号叫成「租户」。

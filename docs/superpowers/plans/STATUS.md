@@ -74,6 +74,14 @@
   - ⚠️ **11 月要出数仍需业务动作**：必须先完成人力成本分摊、生成并锁定利润基数快照
     （生产 2026-11 仅 shopee 1 行快照且未锁定，`finance.employee_labor_cost_allocations` 整表 0 行）。
     运营动作见 `docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4.1。
+  - **生产已发版并验收（2026-12-17 实测）**：run `50050383331` 全绿（Build and Push Images ✓ 6m7s /
+    Deploy to Production ✓ 5m22s）；7 容器全 healthy、应用容器镜像全 **v7.47.0**、内外网
+    `/api/healthz/ready` = ready / **v7.47.0** / database=connected / dashboard=ready；
+    视图重建 35 成功 0 失败；产物含本批代码（前端 `ShopAssignment-*.js/css`、后端
+    `profit_basis_service.py:42` 的 `load_current_basis_rows`）；nginx 最近 2000 条 **0 个 5xx**。
+  - **零数据写入复核（只读 SQL）**：`finance.shop_profit_basis` 仍 1 行（2026-11 shopee 5,946.38 未锁定）、
+    `employee_labor_cost_allocations` 仍 0 行、`a_class.employee_shop_assignments` 仍 2 行（EMP260011
+    两条 tiktok 归属、比例 0.3、active）、`a_class.shop_commission_config` 仍 2 行。
 
 ## 已知未落地项
 
