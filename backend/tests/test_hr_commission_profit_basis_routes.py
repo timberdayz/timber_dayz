@@ -45,42 +45,25 @@ def _body(resp):
     return json.loads(resp.body.decode("utf-8"))
 
 
-def _fake_profit_basis_service(
-    *,
-    snapshot_rows=None,
-    estimate=None,
-    estimate_calls=None,
-):
+def _fake_profit_basis_service(*, operating_rows=None):
     """构造一个 ProfitBasisService 替身。
 
-    ``snapshot_rows``：当月快照行（金额口径）。
-    ``estimate``：现场估算（**只做参考值**，不参与金额）。
+    ``operating_rows``：当月每家店的**经营利润**（订单利润 − 店铺费用，
+    不含人力成本）。这是金额口径的唯一读法（实时算，没有快照、没有锁定）。
     """
 
     class _FakeProfitBasisService:
         def __init__(self, db):
             self.db = db
 
-        async def load_current_basis_rows(self, year_month):
-            return dict(snapshot_rows or {})
-
-        async def build_profit_basis(
-            self, year_month, platform_code, shop_id, basis_version="A_ONLY_V1"
-        ):
-            if estimate_calls is not None:
-                estimate_calls.append((platform_code, shop_id))
-            payload = dict(estimate or {})
-            payload.setdefault("period_month", year_month)
-            payload.setdefault("platform_code", platform_code)
-            payload.setdefault("shop_id", shop_id)
-            payload.setdefault("basis_version", basis_version)
-            return payload
+        async def load_shop_operating_profit_rows(self, year_month):
+            return dict(operating_rows or {})
 
     return _FakeProfitBasisService
 
 
-def test_shop_profit_statistics_uses_snapshot_as_single_money_basis():
-    """金额口径只认快照行（SSOT）：统计页与结算预览、工资单同源。"""
+def test_shop_profit_statistics_uses_realtime_operating_profit():
+    """金额口径 = 店铺经营利润（实时算），统计页与结算预览、工资单同源。"""
     module = _load_module()
     domain_module = module.domain_module
     db = AsyncMock()
@@ -128,30 +111,15 @@ def test_shop_profit_statistics_uses_snapshot_as_single_money_basis():
         }
     )
 
-    estimate_calls = []
     domain_module.ProfitBasisService = _fake_profit_basis_service(
-        snapshot_rows={
+        operating_rows={
             "shopee|s1": {
-                "profit_basis_amount": 1500.0,
                 "orders_profit_amount": 2000.0,
-                "a_class_cost_amount": 500.0,
-                "other_a_class_cost_amount": 350.0,
-                "pre_commission_labor_cost_amount": 150.0,
-                "basis_version": "SETTLEMENT_BASIS_V1",
-                "cost_status": "ready",
-                "is_locked": True,
+                "operating_cost_amount": 500.0,
+                "operating_profit_amount": 1500.0,
+                "cost_recorded": True,
             }
         },
-        estimate={
-            "orders_profit_amount": 9999.0,
-            "a_class_cost_amount": 0.0,
-            "other_a_class_cost_amount": 0.0,
-            "pre_commission_labor_cost_amount": 0.0,
-            "profit_basis_amount": 9999.0,
-            "basis_version": "SETTLEMENT_BASIS_V1",
-            "cost_status": "projected",
-        },
-        estimate_calls=estimate_calls,
     )
 
     class _FakeIncomeCalculationService:
@@ -175,22 +143,32 @@ def test_shop_profit_statistics_uses_snapshot_as_single_money_basis():
     body = _body(resp)
     row = body["data"][0]
     assert row["monthly_profit"] == 2000.0
-    # 金额口径 = 快照行
+    # 金额口径 = 店铺经营利润（订单利润 − 店铺费用，不含人力成本）
     assert row["profit_basis_amount"] == 1500.0
-    assert row["profit_basis_available"] is True
-    assert row["profit_basis_locked"] is True
-    assert row["a_class_cost_amount"] == 500.0
-    assert row["other_a_class_cost_amount"] == 350.0
-    assert row["pre_commission_labor_cost_amount"] == 150.0
-    assert row["basis_version"] == "SETTLEMENT_BASIS_V1"
+    assert row["orders_profit_amount"] == 2000.0
+    assert row["operating_cost_amount"] == 500.0
+    assert row["cost_recorded"] is True
     assert row["allocatable_profit_amount"] == 1200.0
     assert row["estimated_total_commission"] == 120.0
-    # 有快照行时不再调用现场估算
-    assert estimate_calls == []
+    # 旧口径的字段不得再出现（快照 / 参考值 / 锁定状态）
+    for legacy_field in (
+        "profit_basis_available",
+        "profit_basis_locked",
+        "profit_basis_reference_amount",
+        "cost_status",
+        "basis_version",
+        "pre_commission_labor_cost_amount",
+        "other_a_class_cost_amount",
+        "a_class_cost_amount",
+    ):
+        assert legacy_field not in row, f"旧口径字段仍然下发：{legacy_field}"
 
 
-def test_shop_profit_statistics_without_snapshot_keeps_money_at_zero():
-    """本月还没生成快照 ⇒ 金额为 0，估算只做参考值，并说清真实原因。"""
+def test_shop_profit_statistics_marks_missing_cost_instead_of_reporting_zero_profit():
+    """该店当月没有费用行 ⇒ 成本按 0 计算，并标记「费用未录入」。
+
+    「费用未录入」**不是**提成为 0 的原因：订单利润为正时提成照样有。
+    """
     module = _load_module()
     domain_module = module.domain_module
     db = AsyncMock()
@@ -237,20 +215,7 @@ def test_shop_profit_statistics_without_snapshot_keeps_money_at_zero():
         }
     )
 
-    estimate_calls = []
-    domain_module.ProfitBasisService = _fake_profit_basis_service(
-        snapshot_rows={},
-        estimate={
-            "orders_profit_amount": 2000.0,
-            "a_class_cost_amount": 500.0,
-            "other_a_class_cost_amount": 350.0,
-            "pre_commission_labor_cost_amount": 150.0,
-            "profit_basis_amount": 1500.0,
-            "basis_version": "SETTLEMENT_BASIS_V1",
-            "cost_status": "projected",
-        },
-        estimate_calls=estimate_calls,
-    )
+    domain_module.ProfitBasisService = _fake_profit_basis_service(operating_rows={})
 
     class _FakeIncomeCalculationService:
         def __init__(self, db):
@@ -271,17 +236,12 @@ def test_shop_profit_statistics_without_snapshot_keeps_money_at_zero():
     )
 
     row = _body(resp)["data"][0]
-    # 金额口径 = 0（本月没结算），参考值保留估算
     assert row["profit_basis_amount"] == 0.0
-    assert row["profit_basis_reference_amount"] == 1500.0
-    assert row["profit_basis_available"] is False
-    assert row["profit_basis_locked"] is False
+    assert row["cost_recorded"] is False
     assert row["allocatable_profit_amount"] == 0.0
     assert row["estimated_total_commission"] == 0.0
-    assert row["cost_status"] == "missing_snapshot"
-    # 原因必须说「快照没生成」，而不是误导性的「结算利润为 0」
-    assert "快照尚未生成" in (row["commission_zero_reason"] or "")
-    assert estimate_calls == [("shopee", "s1")]
+    # 原因说的是「经营利润为 0」，不是「快照没生成」
+    assert "经营利润为 0" in (row["commission_zero_reason"] or "")
 
 
 def test_shop_profit_statistics_uses_active_operating_stores_and_preserves_month_assignments():
@@ -350,31 +310,14 @@ def test_shop_profit_statistics_floors_negative_profit_basis_for_estimated_commi
         def __init__(self, db):
             self.db = db
 
-        async def load_current_basis_rows(self, year_month):
+        async def load_shop_operating_profit_rows(self, year_month):
             return {
                 "shopee|s_neg": {
-                    "profit_basis_amount": -1000.0,
                     "orders_profit_amount": -1000.0,
-                    "a_class_cost_amount": 0.0,
-                    "other_a_class_cost_amount": 0.0,
-                    "pre_commission_labor_cost_amount": 0.0,
-                    "basis_version": "SETTLEMENT_BASIS_V1",
-                    "cost_status": "ready",
-                    "is_locked": True,
+                    "operating_cost_amount": 0.0,
+                    "operating_profit_amount": -1000.0,
+                    "cost_recorded": True,
                 }
-            }
-
-        async def build_profit_basis(
-            self, year_month, platform_code, shop_id, basis_version="A_ONLY_V1"
-        ):
-            return {
-                "period_month": year_month,
-                "platform_code": platform_code,
-                "shop_id": shop_id,
-                "orders_profit_amount": -1000.0,
-                "a_class_cost_amount": 0.0,
-                "profit_basis_amount": -1000.0,
-                "basis_version": basis_version,
             }
 
     domain_module.ProfitBasisService = _FakeProfitBasisService
@@ -403,33 +346,24 @@ def test_shop_profit_statistics_floors_negative_profit_basis_for_estimated_commi
     assert row["estimated_total_commission"] == 0.0
 
 
-def test_load_profit_basis_map_separates_money_basis_from_reference_value():
-    """金额口径 = 快照行；没有快照行时金额为 0，估算只作为参考值。"""
+def test_load_profit_basis_map_returns_operating_profit_per_shop():
+    """金额口径 = 店铺经营利润（实时算）：订单利润 − 店铺费用（不含人力成本）。
+
+    没有数据的店也要出现（金额 0、``cost_recorded=False``）——
+    页面永远有数，运营不用等月结跑批。
+    """
     module = _load_module()
     domain_module = module.domain_module
     db = AsyncMock()
 
     domain_module.ProfitBasisService = _fake_profit_basis_service(
-        snapshot_rows={
+        operating_rows={
             "shopee|s1": {
-                "profit_basis_amount": 1500.0,
                 "orders_profit_amount": 2000.0,
-                "a_class_cost_amount": 500.0,
-                "other_a_class_cost_amount": 350.0,
-                "pre_commission_labor_cost_amount": 150.0,
-                "basis_version": "SETTLEMENT_BASIS_V1",
-                "cost_status": "ready",
-                "is_locked": False,
+                "operating_cost_amount": 500.0,
+                "operating_profit_amount": 1500.0,
+                "cost_recorded": True,
             }
-        },
-        estimate={
-            "orders_profit_amount": 2000.0,
-            "a_class_cost_amount": 500.0,
-            "other_a_class_cost_amount": 350.0,
-            "pre_commission_labor_cost_amount": 150.0,
-            "profit_basis_amount": 1500.0,
-            "basis_version": "SETTLEMENT_BASIS_V1",
-            "cost_status": "projected",
         },
     )
 
@@ -444,24 +378,23 @@ def test_load_profit_basis_map_separates_money_basis_from_reference_value():
         )
     )
 
-    # 有快照的店：金额口径 = 快照金额，未锁定只影响状态
-    locked_shop = result["shopee|s1"]
-    assert locked_shop["profit_basis_amount"] == 1500.0
-    assert locked_shop["profit_basis_reference_amount"] == 1500.0
-    assert locked_shop["profit_basis_available"] is True
-    assert locked_shop["is_locked"] is False
-    assert locked_shop["orders_profit_amount"] == 2000.0
-    assert locked_shop["a_class_cost_amount"] == 500.0
-    assert locked_shop["other_a_class_cost_amount"] == 350.0
-    assert locked_shop["pre_commission_labor_cost_amount"] == 150.0
-    assert locked_shop["cost_status"] == "ready"
+    shop = result["shopee|s1"]
+    assert shop["profit_basis_amount"] == 1500.0
+    assert shop["orders_profit_amount"] == 2000.0
+    assert shop["operating_cost_amount"] == 500.0
+    assert shop["cost_recorded"] is True
 
-    # 没有快照的店：金额口径 = 0，估算只做参考值
     missing_shop = result["shopee|s2"]
     assert missing_shop["profit_basis_amount"] == 0.0
-    assert missing_shop["profit_basis_reference_amount"] == 1500.0
-    assert missing_shop["profit_basis_available"] is False
-    assert missing_shop["cost_status"] == "missing_snapshot"
+    assert missing_shop["cost_recorded"] is False
+    for legacy_field in (
+        "profit_basis_reference_amount",
+        "profit_basis_available",
+        "cost_status",
+        "basis_version",
+        "pre_commission_labor_cost_amount",
+    ):
+        assert legacy_field not in missing_shop, f"旧口径字段仍然下发：{legacy_field}"
 
 
 def test_list_employee_performance_reads_english_columns():

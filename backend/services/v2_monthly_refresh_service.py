@@ -57,13 +57,12 @@ class V2MonthlyRefreshService:
             year_month,
             allow_pending_performance=True,
         )
-        await labor_service.refresh_month(
-            year_month,
-            commission_by_employee_shop={},
-            commit=False,
-        )
-        await profit_basis_service.rebuild_month_v2(year_month, commit=False)
-
+        # 单轮（2026-12-18 口径收敛后）。
+        #
+        # 以前要跑两轮：提成回灌到人力成本分摊，分摊再进利润基数，基数又决定提成
+        # ⇒ 结果依赖迭代顺序，不是收敛解。
+        # 现在**人力成本不再进结算基数**（店铺经营利润 = 订单利润 − 店铺费用），
+        # 提成与分摊之间不再有环 ⇒ 一轮就够。
         income_result = await HRIncomeCalculationService(self.db).calculate_month(
             year_month,
             commit=False,
@@ -76,9 +75,9 @@ class V2MonthlyRefreshService:
             ),
             commit=False,
         )
+        # 月结归档：把当月的经营利润按店留痕（**不参与任何金额计算**）。
         basis_result = await profit_basis_service.rebuild_month_v2(
-            year_month,
-            commit=False,
+            year_month, commit=False,
         )
         if commit:
             await self.db.commit()

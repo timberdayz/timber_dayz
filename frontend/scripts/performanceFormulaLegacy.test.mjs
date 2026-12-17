@@ -56,7 +56,10 @@ test('performance pages use settlement profit terminology and expose calculation
   }
 })
 
-test('business overview presents operating result as forecast settlement profit basis', () => {
-  assert.equal(overviewSource.includes('预估结算利润基数'), true)
+test('business overview presents operating result as company profit', () => {
+  // 2026-12-18 起：概览的这张卡片是**公司利润**（= 订单利润 − 当月总成本），
+  // 不再叫「预估结算利润基数」（那个名字指向已废弃的「利润基数」概念）。
+  assert.equal(overviewSource.includes('预估结算利润基数'), false)
+  assert.equal(overviewSource.includes('公司利润'), true)
   assert.equal(overviewSource.includes('formatNumber(operationalMetrics.operating_result)'), true)
 })

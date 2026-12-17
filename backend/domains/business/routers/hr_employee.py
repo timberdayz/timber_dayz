@@ -38,7 +38,7 @@ from backend.services.hr_employee_lifecycle import (
 )
 from backend.services.hr_income_calculation_service import HRIncomeCalculationService
 from backend.services.base_service import provide_service
-from backend.services.labor_cost_policy_service import LaborCostPolicyService
+from backend.services.profit_basis_service import ProfitBasisService
 from backend.services.payroll_period_lock_service import PAYROLL_LOCKED_STATUSES
 from backend.utils.year_month_utils import year_month_to_first_day
 from modules.core.db import (
@@ -54,7 +54,6 @@ from modules.core.db import (
     EmployeeShopAssignment,
     ShopCommissionConfig,
     PerformanceScore,
-    ShopProfitBasis,
     Position,
     PersonalPerformanceAssignmentSnapshot,
     PersonalPerformanceEmployeeScope,
@@ -573,6 +572,12 @@ async def _build_employee_income_audit(
             .all()
         )
 
+    # 店铺经营利润（订单利润 − 费用管理店铺成本，不含人力成本）——
+    # 金额口径的唯一读法，与归属页、结算预览同源。
+    operating_profit_by_shop = await ProfitBasisService(
+        db
+    ).load_shop_operating_profit_rows(year_month)
+
     shop_rows = []
     for assignment in assignments:
         platform_code = getattr(assignment, "platform_code", None)
@@ -595,32 +600,8 @@ async def _build_employee_income_audit(
                 )
             )
         ).scalar_one_or_none()
-        profit_basis_rows = (
-            (
-                await db.execute(
-                    select(ShopProfitBasis)
-                    .where(
-                        ShopProfitBasis.period_month == year_month,
-                        ShopProfitBasis.platform_code == platform_code,
-                        ShopProfitBasis.shop_id == shop_id,
-                    )
-                    .order_by(ShopProfitBasis.id.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # 口径已收敛成一套，这里按「结算基数口径优先」取那一条，
-        # 不能再按具体版本字符串硬查（历史快照可能留的是旧版本号）。
-        profit_basis = next(
-            (
-                row
-                for row in profit_basis_rows
-                if not LaborCostPolicyService.is_legacy_a_only_basis_version(
-                    getattr(row, "basis_version", "")
-                )
-            ),
-            profit_basis_rows[0] if profit_basis_rows else None,
+        profit_basis = operating_profit_by_shop.get(
+            f"{str(platform_code or '').lower()}|{str(shop_id or '').lower()}"
         )
         shop_rows.append(
             {
@@ -640,7 +621,7 @@ async def _build_employee_income_audit(
                     else None
                 ),
                 "profit_basis_amount": (
-                    float(getattr(profit_basis, "profit_basis_amount", 0) or 0)
+                    float(profit_basis.get("operating_profit_amount") or 0)
                     if profit_basis
                     else None
                 ),

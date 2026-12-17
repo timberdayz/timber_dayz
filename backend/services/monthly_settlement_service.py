@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.services.commission_reason_service import commission_zero_reason
 from backend.services.commission_caliber import calculate_employee_commission
 from backend.services.performance_readiness_service import PerformanceReadinessService
+from backend.services.profit_basis_service import ProfitBasisService
 from modules.core.db import (
     Employee,
     EmployeeCommission,
@@ -35,7 +36,6 @@ from modules.core.db import (
     PayrollRecord,
     PerformanceScore,
     ShopCommissionConfig,
-    ShopProfitBasis,
 )
 from modules.core.logger import get_logger
 
@@ -89,27 +89,23 @@ class MonthlySettlementService:
         for row in score_rows:
             score_by_shop[_shop_key(row.platform_code, row.shop_id)] = row
 
-        # ---------------------------------------------------------- 利润基数
-        basis_rows = (
-            (
-                await self.db.execute(
-                    select(ShopProfitBasis).where(
-                        ShopProfitBasis.period_month == year_month
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        basis_by_shop: Dict[str, Any] = {}
-        for row in basis_rows:
-            key = _shop_key(row.platform_code, row.shop_id)
-            current = basis_by_shop.get(key)
-            if current is None or (
-                not _is_legacy_basis(getattr(current, "basis_version", ""))
-                and _is_legacy_basis(getattr(row, "basis_version", ""))
-            ):
-                basis_by_shop[key] = row
+        # ---------------------------------------------------------- 店铺经营利润
+        # 金额口径 = 订单利润 − 费用管理店铺成本（不含人力成本），
+        # 实时算，与归属页 / 结算预览 / 工资单同源（见 ProfitBasisService）。
+        operating_rows = await ProfitBasisService(
+            self.db
+        ).load_shop_operating_profit_rows(year_month)
+        basis_by_shop: Dict[str, Any] = {
+            key: {
+                "profit_basis_amount": values["operating_profit_amount"],
+                "orders_profit_amount": values["orders_profit_amount"],
+                "operating_cost_amount": values["operating_cost_amount"],
+                "cost_recorded": values["cost_recorded"],
+                "basis_version": "SETTLEMENT_BASIS_V1",
+                "is_locked": False,
+            }
+            for key, values in operating_rows.items()
+        }
 
         # ---------------------------------------------------------- 可分配率
         cfg_rows = (
@@ -223,7 +219,7 @@ class MonthlySettlementService:
                 key = _shop_key(row.platform_code, row.shop_id)
                 basis = basis_by_shop.get(key)
                 profit_basis_amount = _to_float(
-                    getattr(basis, "profit_basis_amount", 0), 0.0
+                    (basis or {}).get("profit_basis_amount"), 0.0
                 )
                 cfg = cfg_by_shop.get(key)
                 alloc_rate = _to_float(getattr(cfg, "allocatable_profit_rate", 0), 0.0)
@@ -253,7 +249,7 @@ class MonthlySettlementService:
             profit_status = str(profit_detail.get("status") or "")
             basis = basis_by_shop.get(key)
             profit_basis_amount = _to_float(
-                getattr(basis, "profit_basis_amount", 0), 0.0
+                (basis or {}).get("profit_basis_amount"), 0.0
             )
             cfg = cfg_by_shop.get(key)
             is_rate_configured = cfg is not None
@@ -279,8 +275,8 @@ class MonthlySettlementService:
                     "ranking_pool": str(summary.get("ranking_pool") or ""),
                     "message": str(summary.get("message") or ""),
                     "profit_basis_amount": round(profit_basis_amount, 2),
-                    "basis_version": str(getattr(basis, "basis_version", "") or ""),
-                    "is_basis_locked": bool(getattr(basis, "is_locked", False)),
+                    "basis_version": str((basis or {}).get("basis_version") or ""),
+                    "is_basis_locked": bool((basis or {}).get("is_locked", False)),
                     "allocatable_profit_rate": round(alloc_rate, 6),
                     "is_allocatable_rate_configured": is_rate_configured,
                     "expected_commission": round(
@@ -458,10 +454,6 @@ class MonthlySettlementService:
             "shops": shops,
             "blocking_issues": blocking_issues,
         }
-
-
-def _is_legacy_basis(basis_version: Any) -> bool:
-    return str(basis_version or "").strip() == "A_ONLY_V1"
 
 
 def _score_coefficient(performance_score: Any) -> Optional[float]:

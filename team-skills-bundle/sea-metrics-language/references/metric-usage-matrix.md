@@ -30,3 +30,5 @@
 | advertising_contribution_margin_rate | conditional | conditional | no | conditional |
 | target_roi | no | no | no | conditional |
 | platform_reported_roi | no | conditional | no | conditional |
+| period_change_rate | no | yes | yes | conditional |
+| point_change | no | yes | yes | no |

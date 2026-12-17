@@ -103,17 +103,6 @@ class HRIncomeCalculationService:
         self.metabase_service = metabase_service
 
     @staticmethod
-    def _require_complete_profit_basis(shop_key: str, basis: Dict[str, Any]) -> None:
-        if str(basis.get("cost_status") or "").lower() in {
-            "missing_labor_allocation",
-            "pending_labor_allocation",
-            "data_incomplete",
-        }:
-            raise ValueError(
-                f"missing labor allocation for V2 profit basis: {shop_key}"
-            )
-
-    @staticmethod
     def _field(record: Any, name: str, default: Any = None) -> Any:
         if isinstance(record, dict):
             return record.get(name, default)
@@ -545,14 +534,19 @@ class HRIncomeCalculationService:
         self,
         year_month: str,
         assignments: list[Any],
-    ) -> Dict[str, Dict[str, float]]:
-        """读取这些店当月的利润基数快照行 —— **金额口径的唯一读法**。
+    ) -> Dict[str, Dict[str, Any]]:
+        """读这些店当月的**店铺经营利润** —— 金额口径的唯一读法。
 
-        读取规则集中在 :meth:`ProfitBasisService.load_current_basis_rows`：
+        口径（2026-12-18 业务拍板）::
+
+            店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（**不含人力成本**）
+
+        读取规则集中在 :meth:`ProfitBasisService.load_shop_operating_profit_rows`：
         店铺利润统计、结算预览、工资单计算三处共用同一份实现，
         避免「这家店赚多少」被抄成三套口径后各自漂移。
 
-        现场估算（参考值）不参与这里的金额 —— 统计页只把它当参考单独展示。
+        底薪与提成**不在这里**（人的成本不进店的成本），
+        因此也没有「缺分摊 ⇒ 不许结算」这类守卫。
         """
         shop_keys = {
             self._shop_key(row.platform_code, row.shop_id): (
@@ -564,11 +558,16 @@ class HRIncomeCalculationService:
         if not shop_keys:
             return {}
 
-        rows_by_shop = await ProfitBasisService(self.db).load_current_basis_rows(
+        rows_by_shop = await ProfitBasisService(self.db).load_shop_operating_profit_rows(
             year_month
         )
         return {
-            key: dict(values)
+            key: {
+                "profit_basis_amount": values["operating_profit_amount"],
+                "orders_profit_amount": values["orders_profit_amount"],
+                "operating_cost_amount": values["operating_cost_amount"],
+                "cost_recorded": values["cost_recorded"],
+            }
             for key, values in rows_by_shop.items()
             if key in shop_keys
         }
@@ -1204,14 +1203,15 @@ class HRIncomeCalculationService:
             )
             shop_key = self._shop_key(row.platform_code, row.shop_id)
             basis_info = profit_basis_by_shop.get(shop_key, {})
-            # 「这家店本月有没有结算快照」是提成为什么是 0 的第一个答案：
-            # 没有快照 = 月度结算还没做，金额无从谈起（不能报成「利润为 0」）。
-            profit_basis_available = shop_key in profit_basis_by_shop
-            profit_basis_locked = bool(basis_info.get("is_locked"))
+            # 金额口径 = 店铺经营利润（订单利润 − 费用管理店铺成本，不含人力成本），
+            # **实时算**、永远有数 ⇒ 没有「快照有没有生成 / 锁没锁」这回事。
             profit_basis_amount = self._to_float(
                 basis_info.get("profit_basis_amount"),
                 0.0,
             )
+            # 费用没录 ⇒ 经营利润偏高（成本按 0）。只作为页面标记提示补录，
+            # **不是**提成为 0 的原因（见 commission_reason_service）。
+            cost_recorded = bool(basis_info.get("cost_recorded"))
             is_eligible_shop = bool(getattr(row, "is_eligible_shop", True))
             alloc_rate = self._to_float(allocatable_by_shop.get(shop_key, 0.0), 0.0)
             # 「可分配利润」展示值保留 2 位小数，但**计算提成用未舍入的值** ——
@@ -1288,9 +1288,7 @@ class HRIncomeCalculationService:
                     "allocatable_profit_rate": round(alloc_rate, 6),
                     "allocatable_profit_amount": allocatable_profit_amount,
                     "profit_basis_amount": round(profit_basis_amount, 2),
-                    "profit_basis_available": profit_basis_available,
-                    "profit_basis_locked": profit_basis_locked,
-                    "cost_status": str(basis_info.get("cost_status") or ""),
+                    "cost_recorded": cost_recorded,
                     "shop_eligible": is_eligible_shop,
                     "shop_coefficient": shop_coefficient,
                     "settlement_coefficient": settlement_coefficient,
@@ -1319,17 +1317,11 @@ class HRIncomeCalculationService:
                             # 必须把实际算出来的预计提成传进去：有提成时不能报「提成为 0」
                             estimated_total_commission=estimated_commission,
                             has_assignment=True,
-                            cost_status=str(basis_info.get("cost_status") or ""),
                             commission_ratio=ratio,
-                            # 快照有没有生成/锁定 —— 这是「为什么是 0」的第一答案
-                            profit_basis_available=profit_basis_available,
-                            profit_basis_locked=(
-                                profit_basis_locked if profit_basis_available else None
-                            ),
                         )
                     )
                     or (
-                        "本店本月结算利润为 0，暂不产生提成"
+                        "本店本月经营利润为 0，暂不产生提成"
                         if estimated_commission <= 0
                         else None
                     ),
@@ -1442,10 +1434,8 @@ class HRIncomeCalculationService:
             shop_key = self._shop_key(platform_code, shop_id)
             basis = basis_by_shop.get(shop_key, {})
             # 试算与结算预览**同源**：同一套读数、同一套原因文案。
-            profit_basis_available = shop_key in basis_by_shop
-            profit_basis_locked = bool(basis.get("is_locked"))
             profit_basis_amount = self._to_float(basis.get("profit_basis_amount"), 0.0)
-            cost_status = str(basis.get("cost_status") or "missing_labor_allocation")
+            cost_recorded = bool(basis.get("cost_recorded"))
             alloc_rate = self._to_float(item.get("allocatable_profit_rate"), 0.0)
             ratio = self._to_float(item.get("commission_ratio"), 0.0)
 
@@ -1469,22 +1459,14 @@ class HRIncomeCalculationService:
                     "commission_ratio": round(ratio, 6),
                     "allocatable_profit_amount": round(float(allocatable_profit), 2),
                     "estimated_commission": round(float(estimated_commission), 2),
-                    "cost_status": cost_status,
-                    "profit_basis_available": profit_basis_available,
-                    "profit_basis_locked": profit_basis_locked,
+                    "cost_recorded": cost_recorded,
                     "commission_zero_reason": commission_zero_reason(
                         is_rate_configured=shop_key in configured_shop_keys,
                         allocatable_rate=alloc_rate,
                         profit_basis_amount=profit_basis_amount,
                         estimated_total_commission=float(estimated_commission),
                         has_assignment=True,
-                        cost_status=cost_status,
                         commission_ratio=ratio,
-                        # 与结算预览同源：快照没生成就说快照没生成。
-                        profit_basis_available=profit_basis_available,
-                        profit_basis_locked=(
-                            profit_basis_locked if profit_basis_available else None
-                        ),
                     ),
                 }
             )
@@ -1676,7 +1658,6 @@ class HRIncomeCalculationService:
             shop_key = self._shop_key(row.platform_code, row.shop_id)
             metric = metrics_by_shop.get(shop_key, {})
             basis = profit_basis_by_shop.get(shop_key, {})
-            self._require_complete_profit_basis(shop_key, basis)
             score = performance_by_shop.get(shop_key, {})
 
             monthly_sales = self._to_float(metric.get("monthly_sales"), 0.0)

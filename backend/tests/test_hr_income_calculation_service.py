@@ -17,6 +17,7 @@ from modules.core.db import (
     SalaryStructure,
     EmployeeShopAssignment,
     PerformanceScore,
+    ShopAccount,
     ShopCommissionConfig,
     ShopProfitBasis,
 )
@@ -667,18 +668,22 @@ def test_calculate_month_falls_back_to_salary_structure_commission_ratio_when_as
     assert commission.commission_rate == pytest.approx(0.5)
 
 
-def test_load_profit_basis_by_shop_reads_current_snapshot_during_draft_recalculation(
-    monkeypatch,
-):
+def test_load_profit_basis_by_shop_reads_live_operating_profit(monkeypatch):
+    """金额口径**实时算**：订单利润 − 费用管理该店当月成本（不含人力成本）。
+
+    不再读快照行（``finance.shop_profit_basis`` 退化为月结留痕归档），
+    也不再有「快照有没有生成 / 锁没锁」这回事 ——
+    读出来的是经营利润、订单利润、店铺成本与「费用有没有录入」的标记。
+    """
     db = AsyncMock()
 
     snapshot_row = SimpleNamespace(
         period_month="2026-03",
         platform_code="shopee",
         shop_id="S1",
-        profit_basis_amount=1800.0,
-        # ⚠️ 2026-11-21 口径归一：现行口径只有 SETTLEMENT_BASIS_V1。
-        # 历史版本（A_ONLY_V1 / A_PRE_COMMISSION_LABOR_V2）一律跳过。
+        # 快照是留痕归档，**不参与金额计算**：故意给一个不一样的数字，
+        # 哪天代码又去读快照行，下面的断言会立刻变红。
+        profit_basis_amount=999999.0,
         basis_version="SETTLEMENT_BASIS_V1",
         cost_status="projected",
         is_locked=False,
@@ -697,13 +702,38 @@ def test_load_profit_basis_by_shop_reads_current_snapshot_during_draft_recalcula
             entity = stmt.column_descriptions[0].get("entity")
             if entity is ShopProfitBasis:
                 return _MockResult(rows=[snapshot_row])
+            return _MockResult(rows=[])
+        sql = str(stmt)
+        if "business_overview_shop_racing_module" in sql:
+            return _MockResult(
+                mapping_rows=[
+                    {
+                        "platform_code": "shopee",
+                        "shop_id": "s1",
+                        "gmv": 2000.0,
+                        "profit": 2000.0,
+                        "achievement_rate": 80.0,
+                    }
+                ]
+            )
+        if "a_class.operating_costs" in sql:
+            return _MockResult(
+                mapping_rows=[
+                    {
+                        "platform_code": "shopee",
+                        "shop_id": "s1",
+                        "operating_cost_amount": 300.0,
+                        "cost_row_count": 1,
+                    }
+                ]
+            )
         return _MockResult(rows=[])
 
     db.execute = AsyncMock(side_effect=_execute)
     service = HRIncomeCalculationService(db=db)
 
     async def _unexpected_build(*args, **kwargs):
-        raise AssertionError("should not rebuild profit basis when snapshot exists")
+        raise AssertionError("should not rebuild profit basis when reading live rows")
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.ProfitBasisService.build_profit_basis",
@@ -713,10 +743,14 @@ def test_load_profit_basis_by_shop_reads_current_snapshot_during_draft_recalcula
     result = asyncio.run(service._load_profit_basis_by_shop("2026-03", [assignment]))
 
     basis = result["shopee|s1"]
-    assert basis["profit_basis_amount"] == 1800.0
-    assert basis["cost_status"] == "projected"
-    # 锁定状态随快照一起带出来（金额口径不受锁没锁影响）
-    assert basis["is_locked"] is False
+    # 经营利润 = 订单利润 2000 − 店铺成本 300（不含人力成本）
+    assert basis["profit_basis_amount"] == 1700.0
+    assert basis["orders_profit_amount"] == 2000.0
+    assert basis["operating_cost_amount"] == 300.0
+    assert basis["cost_recorded"] is True
+    # 旧的三态字段不许复活
+    assert "cost_status" not in basis
+    assert "is_locked" not in basis
 
 
 @pytest.mark.parametrize("legacy_version", ["A_ONLY_V1", "A_PRE_COMMISSION_LABOR_V2"])
@@ -759,39 +793,127 @@ def test_load_profit_basis_by_shop_excludes_non_v2_snapshots(
     assert result == {}
 
 
-def test_profit_basis_guard_rejects_missing_labor_allocation():
-    with pytest.raises(ValueError, match="missing labor allocation"):
-        HRIncomeCalculationService._require_complete_profit_basis(
-            "shopee|s1",
-            {
-                "profit_basis_amount": 1000.0,
-                "cost_status": "missing_labor_allocation",
-            },
-        )
+def test_missing_labor_allocation_guard_is_removed():
+    """旧守卫「缺分摊 ⇒ 不许结算」已废除（2026-12-18 业务拍板）。
 
+    底薪 / 提成 / 绩效工资是**人的成本**，一律不进店 ⇒ 没有「缺分摊」这回事，
+    也就没有「不许结算」的守卫。结算预览 payload 里也不再出现
+    ``profit_basis_available`` / ``profit_basis_locked`` / ``cost_status``，
+    只剩一个「费用有没有录入」的布尔标记 ``cost_recorded``。
+    """
+    assert not hasattr(HRIncomeCalculationService, "_require_complete_profit_basis")
 
-def test_loaded_current_snapshot_preserves_missing_labor_status_for_income_guard():
     db = AsyncMock()
-    snapshot_row = SimpleNamespace(
-        period_month="2026-08",
-        platform_code="shopee",
-        shop_id="s1",
-        profit_basis_amount=1000.0,
-        basis_version="SETTLEMENT_BASIS_V1",
-        cost_status="missing_labor_allocation",
+    assignment = SimpleNamespace(
+        employee_code="E001",
+        platform_code="Shopee",
+        shop_id="S1",
+        commission_ratio=0.3,
+        status="active",
+        year_month="2026-03",
     )
+    shop_account = SimpleNamespace(
+        platform="shopee",
+        platform_shop_id="S1",
+        shop_account_id="S1",
+        enabled=True,
+        business_role="operating_store",
+    )
+    config = SimpleNamespace(
+        year_month="2026-03",
+        platform_code="shopee",
+        shop_id="S1",
+        allocatable_profit_rate=1.0,
+    )
+
+    async def _execute(stmt, params=None):
+        if hasattr(stmt, "column_descriptions"):
+            entity = stmt.column_descriptions[0].get("entity")
+            if entity is EmployeeShopAssignment:
+                return _MockResult(rows=[assignment])
+            if entity is ShopAccount:
+                return _MockResult(rows=[shop_account])
+            if entity is ShopCommissionConfig:
+                return _MockResult(rows=[config])
+            return _MockResult(rows=[])
+        sql = str(stmt)
+        if "business_overview_shop_racing_module" in sql:
+            return _MockResult(
+                mapping_rows=[
+                    {
+                        "platform_code": "shopee",
+                        "shop_id": "s1",
+                        "gmv": 1000.0,
+                        "profit": 1000.0,
+                        "achievement_rate": 80.0,
+                    }
+                ]
+            )
+        if "a_class.operating_costs" in sql:
+            return _MockResult(
+                mapping_rows=[
+                    {
+                        "platform_code": "shopee",
+                        "shop_id": "s1",
+                        "operating_cost_amount": 0.0,
+                        "cost_row_count": 0,
+                    }
+                ]
+            )
+        return _MockResult(rows=[])
+
+    db.execute = AsyncMock(side_effect=_execute)
+    service = HRIncomeCalculationService(db=db)
+
+    preview = asyncio.run(service.build_settlement_preview("2026-03"))
+
+    shop_row = preview["employees"][0]["shops"][0]
+    assert "profit_basis_available" not in shop_row
+    assert "profit_basis_locked" not in shop_row
+    assert "cost_status" not in shop_row
+    assert shop_row["cost_recorded"] is False
+
+
+def test_loaded_basis_reports_cost_recorded_instead_of_cost_status():
+    """读出来的是「费用有没有录入」的布尔标记，不是旧的成本状态字符串。
+
+    费用没录时成本按 0 计入（经营利润偏高），但它只是提示补录的标记，
+    **不是**提成为 0 的原因 ⇒ 旧的 ``cost_status`` 三态不再出现。
+    """
+    db = AsyncMock()
     assignment = SimpleNamespace(platform_code="shopee", shop_id="s1")
 
     async def _execute(stmt, params=None):
-        return _MockResult(rows=[snapshot_row])
+        if hasattr(stmt, "column_descriptions"):
+            return _MockResult(rows=[])
+        sql = str(stmt)
+        if "business_overview_shop_racing_module" in sql:
+            return _MockResult(
+                mapping_rows=[
+                    {
+                        "platform_code": "shopee",
+                        "shop_id": "s1",
+                        "gmv": 1000.0,
+                        "profit": 1000.0,
+                        "achievement_rate": 80.0,
+                    }
+                ]
+            )
+        if "a_class.operating_costs" in sql:
+            # 费用没录 ⇒ 成本按 0 计入
+            return _MockResult(mapping_rows=[])
+        return _MockResult(rows=[])
 
     db.execute = AsyncMock(side_effect=_execute)
     service = HRIncomeCalculationService(db=db)
 
     basis = asyncio.run(service._load_profit_basis_by_shop("2026-08", [assignment]))
 
-    with pytest.raises(ValueError, match="missing labor allocation"):
-        service._require_complete_profit_basis("shopee|s1", basis["shopee|s1"])
+    row = basis["shopee|s1"]
+    assert row["profit_basis_amount"] == 1000.0
+    assert row["cost_recorded"] is False
+    assert "cost_status" not in row
+    assert "is_locked" not in row
 
 
 def test_calculate_month_employee_performance_uses_store_total_score():

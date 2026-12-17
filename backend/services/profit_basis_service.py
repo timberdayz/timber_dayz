@@ -39,84 +39,104 @@ class ProfitBasisService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def load_current_basis_rows(
+    async def load_shop_operating_profit_rows(
         self, year_month: str
     ) -> Dict[str, Dict[str, Any]]:
-        """读取当月**现行口径**的利润基数快照行 —— 金额口径的唯一读法。
+        """实时算「店铺经营利润」—— **金额口径的唯一读法**。
 
-        为什么单独抽出来（SSOT）
-        -----------------------
-        以前「这家店当月赚了多少」有三种读法：
+        口径（2026-12-18 业务拍板）
+        ------------------------
+            店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（**不含人力成本**）
 
-        1. 店铺利润统计接口：没有锁定快照时**现场估算**一个参考值，并拿它算金额；
-        2. 结算预览（预计提成）：只读快照表，表里没有就是 0；
-        3. 工资单计算：只读快照表。
+        为什么不再读快照行
+        ------------------
+        以前「这家店当月赚了多少」有三层：快照行（金额口径）、现场估算（参考值）、
+        底薪摊入（提成前人力成本）。三套读法带来两个后果：
 
-        估算值 ≠ 快照值 ⇒ 同一行里会出现「参考列有数、提成列是 0」，
-        运营以为系统算错了，实际是两条口径。
+        1. **只有挂了人的店才有快照** ⇒ 其余店永远显示「未结算」，
+           财务没有全店权威利润数，运营只能看估算；
+        2. **底薪摊进店里** ⇒ 底薪薄、利润薄的店被压成亏损，提成归零；
+           而底薪是「人的成本」，不是「店的成本」。
 
-        现在统一成一条：**只有快照表里的现行口径行才是金额口径**。
-        现场估算（:meth:`build_profit_basis`）只能作为**参考值**单独展示，
-        绝不参与任何金额 —— 这样统计页、结算预览、工资单三处永远同源。
+        现在收成一条：**店铺赚多少只由经营决定（订单利润 − 该店费用）**，
+        人的成本（底薪、提成）一律不在这里算。
 
-        「锁定与否」只作为**状态**返回（未锁定 = 金额仍是预估），
-        不再作为「读不读这一行」的开关。
+        「费用未录入」按 0 计入，但由 ``cost_recorded`` 显式标记，
+        页面据此提示运营补录 —— 不用「没录费用就整店不算」那种防御。
 
         返回
         ----
-        ``{"平台|店铺": {profit_basis_amount, cost_status, basis_version, is_locked}}``
+        ``{"平台|店铺": {orders_profit_amount, operating_cost_amount,
+        operating_profit_amount, cost_recorded}}``
         """
-        rows = (
-            (
-                await self.db.execute(
-                    select(ShopProfitBasis).where(
-                        ShopProfitBasis.period_month == year_month,
-                        ShopProfitBasis.basis_version.in_(
-                            LaborCostPolicyService.KNOWN_BASIS_VERSIONS
-                        ),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        basis_by_shop: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            # 口径归一：历史口径（A_ONLY_V1 / A_PRE_COMMISSION_LABOR_V2）只保留审计，
-            # 不参与任何金额计算，否则同一个月会出现两套数字。
-            if LaborCostPolicyService.is_legacy_basis_version(
-                getattr(row, "basis_version", None)
-            ):
-                continue
-            key = _shop_key(
-                getattr(row, "platform_code", None),
-                getattr(row, "shop_id", None),
-            )
-            basis_by_shop[key] = {
-                "profit_basis_amount": _to_float(
-                    getattr(row, "profit_basis_amount", 0.0)
-                ),
-                "orders_profit_amount": _to_float(
-                    getattr(row, "orders_profit_amount", 0.0)
-                ),
-                "a_class_cost_amount": _to_float(
-                    getattr(row, "a_class_cost_amount", 0.0)
-                ),
-                "other_a_class_cost_amount": _to_float(
-                    getattr(row, "other_a_class_cost_amount", 0.0)
-                ),
-                "pre_commission_labor_cost_amount": _to_float(
-                    getattr(row, "pre_commission_labor_cost_amount", 0.0)
-                ),
-                "basis_version": str(
-                    getattr(row, "basis_version", "") or "SETTLEMENT_BASIS_V1"
-                ),
-                "cost_status": str(
-                    getattr(row, "cost_status", "") or "missing_labor_allocation"
-                ),
-                "is_locked": bool(getattr(row, "is_locked", False)),
+        metrics_by_shop = await load_shop_monthly_metrics(self.db, year_month)
+        costs_by_shop = await self._load_operating_costs_by_shop(year_month)
+
+        rows: Dict[str, Dict[str, Any]] = {}
+        for key, metric in metrics_by_shop.items():
+            orders_profit = _to_float(metric.get("monthly_profit"))
+            cost_info = costs_by_shop.get(key) or {"amount": 0.0, "recorded": False}
+            rows[key] = {
+                "orders_profit_amount": orders_profit,
+                "operating_cost_amount": cost_info["amount"],
+                "operating_profit_amount": orders_profit - cost_info["amount"],
+                "cost_recorded": cost_info["recorded"],
             }
-        return basis_by_shop
+
+        # 有费用但当月没订单的店也要出现：费用是真实发生的。
+        for key, cost_info in costs_by_shop.items():
+            if key in rows:
+                continue
+            rows[key] = {
+                "orders_profit_amount": 0.0,
+                "operating_cost_amount": cost_info["amount"],
+                "operating_profit_amount": -cost_info["amount"],
+                "cost_recorded": cost_info["recorded"],
+            }
+        return rows
+
+    async def _load_operating_costs_by_shop(
+        self, year_month: str
+    ) -> Dict[str, Dict[str, Any]]:
+        """费用管理模块当月**每家店**的成本合计（不含人力成本字段）。
+
+        口径与 :meth:`_load_other_a_class_cost_amount` 完全一致
+        （``total_amount`` 减掉历史遗留的 ``labor_amount``），
+        只是改成一次查询取回所有店，避免按店循环查库。
+        """
+        result = await self.db.execute(
+            text(
+                """
+                SELECT LOWER(COALESCE(platform_code, '')) AS platform_code,
+                       shop_id,
+                       COALESCE(SUM(
+                           COALESCE(
+                               total_amount,
+                               COALESCE(rent_amount, 0)
+                               + COALESCE(marketing_amount, 0)
+                               + COALESCE(utility_amount, 0)
+                               + COALESCE(ai_token_amount, 0)
+                               + COALESCE(labor_amount, 0)
+                               + COALESCE(other_amount, 0)
+                           ) - COALESCE(labor_amount, 0)
+                       ), 0) AS operating_cost_amount,
+                       COUNT(*) AS cost_row_count
+                FROM a_class.operating_costs
+                WHERE year_month = :year_month
+                  AND deleted_at IS NULL
+                GROUP BY 1, 2
+                """
+            ),
+            {"year_month": year_month},
+        )
+        costs_by_shop: Dict[str, Dict[str, Any]] = {}
+        for row in result.mappings().all():
+            key = _shop_key(row.get("platform_code"), row.get("shop_id"))
+            costs_by_shop[key] = {
+                "amount": _to_float(row.get("operating_cost_amount")),
+                "recorded": int(row.get("cost_row_count") or 0) > 0,
+            }
+        return costs_by_shop
 
     async def ensure_fiscal_period_exists(
         self, year_month: str, *, commit: bool = True
@@ -153,64 +173,6 @@ class ProfitBasisService:
         metrics_by_shop = await load_shop_monthly_metrics(self.db, year_month)
         metric = metrics_by_shop.get(_shop_key(platform_code, shop_id), {})
         return _to_float(metric.get("monthly_profit"))
-
-    async def _load_a_class_cost_amount(
-        self,
-        year_month: str,
-        platform_code: str,
-        shop_id: str,
-    ) -> float:
-        period_start, next_month = _month_bounds(year_month)
-        result = await self.db.execute(
-            text(
-                """
-                SELECT
-                    COUNT(*) AS allocated_row_count,
-                    COALESCE(SUM(allocated_amt), 0) AS a_class_cost_amount
-                FROM finance.fact_expenses_allocated_day_shop_sku
-                WHERE allocation_date >= :period_start
-                  AND allocation_date < :next_month
-                  AND LOWER(platform_code) = LOWER(:platform_code)
-                  AND shop_id = :shop_id
-                """
-            ),
-            {
-                "period_start": period_start,
-                "next_month": next_month,
-                "platform_code": platform_code,
-                "shop_id": shop_id,
-            },
-        )
-        row = result.mappings().first()
-        allocated_amount = _to_float(row.get("a_class_cost_amount") if row else 0.0)
-        allocated_row_count = row.get("allocated_row_count") if row else 0
-        if allocated_row_count is None:
-            if allocated_amount != 0:
-                return allocated_amount
-        elif int(allocated_row_count) > 0:
-            return allocated_amount
-
-        fallback_result = await self.db.execute(
-            text(
-                """
-                SELECT COALESCE(SUM(total_amount), 0) AS a_class_cost_amount
-                FROM a_class.operating_costs
-                WHERE year_month = :year_month
-                  AND deleted_at IS NULL
-                  AND LOWER(COALESCE(platform_code, '')) = LOWER(:platform_code)
-                  AND shop_id = :shop_id
-                """
-            ),
-            {
-                "year_month": year_month,
-                "platform_code": platform_code,
-                "shop_id": shop_id,
-            },
-        )
-        fallback_row = fallback_result.mappings().first()
-        return _to_float(
-            fallback_row.get("a_class_cost_amount") if fallback_row else 0.0
-        )
 
     async def _load_other_a_class_cost_amount(
         self,
@@ -249,93 +211,6 @@ class ProfitBasisService:
         row = result.mappings().first()
         return _to_float(row.get("a_class_cost_amount") if row else 0.0)
 
-    async def _load_pre_commission_labor_amount(
-        self,
-        year_month: str,
-        platform_code: str,
-        shop_id: str,
-    ) -> tuple[float, bool]:
-        """取这家店当月承担的人力成本。
-
-        两部分：
-
-        1. **直接分摊**：该店自己的 ``allocation_scope='shop'`` 分摊行。
-        2. **无归属成本二次分摊**：没有店铺归属的员工（总部、仓库、客服…）
-           产生的公司级人力成本，以前**从来没有进过任何一家店的成本** ——
-           钱既没消失也没落到谁头上，等于让所有店的利润虚高、提成虚高。
-           现在按「各店直接人力成本占比」把它二次分摊到各店。
-
-        分摊比例用「直接人力成本占比」而不是销售额：
-        直接人力成本就在这张表里，一次查询算完，不引入额外依赖，
-        也不会因为某个月销售额缺失而整月分摊不出来。
-        """
-        result = await self.db.execute(
-            text(
-                """
-                WITH shop_rows AS (
-                    SELECT LOWER(COALESCE(platform_code, '')) AS platform_code,
-                           shop_id,
-                           SUM(COALESCE(pre_commission_amount, 0)) AS direct_amount
-                    FROM finance.employee_labor_cost_allocations
-                    WHERE period_month = :year_month
-                      AND allocation_scope = 'shop'
-                      AND calculation_version = :calculation_version
-                    GROUP BY 1, 2
-                ),
-                company_pool AS (
-                    SELECT COALESCE(SUM(COALESCE(pre_commission_amount, 0)), 0) AS pool
-                    FROM finance.employee_labor_cost_allocations
-                    WHERE period_month = :year_month
-                      AND allocation_scope = 'company'
-                      AND calculation_version = :calculation_version
-                ),
-                totals AS (
-                    SELECT COALESCE(SUM(direct_amount), 0) AS direct_total,
-                           COUNT(*) AS shop_count
-                    FROM shop_rows
-                )
-                SELECT
-                    COALESCE((
-                        SELECT SUM(direct_amount) FROM shop_rows
-                        WHERE platform_code = LOWER(:platform_code)
-                          AND shop_id = :shop_id
-                    ), 0) AS direct_labor_cost,
-                    (SELECT COUNT(*) FROM shop_rows
-                      WHERE platform_code = LOWER(:platform_code)
-                        AND shop_id = :shop_id) AS allocation_row_count,
-                    (SELECT pool FROM company_pool) AS company_pool,
-                    (SELECT direct_total FROM totals) AS direct_total,
-                    (SELECT shop_count FROM totals) AS shop_count
-                """
-            ),
-            {
-                "year_month": year_month,
-                "platform_code": platform_code,
-                "shop_id": shop_id,
-                "calculation_version": LABOR_COST_CALCULATION_VERSION,
-            },
-        )
-        row = result.mappings().first()
-        if not row:
-            return 0.0, False
-        direct_labor_cost = _to_float(row.get("direct_labor_cost"))
-        company_pool = _to_float(row.get("company_pool"))
-        direct_total = _to_float(row.get("direct_total"))
-        shop_count = int(row.get("shop_count") or 0)
-        if company_pool > 0:
-            if direct_total > 0:
-                shared = company_pool * (direct_labor_cost / direct_total)
-            elif shop_count > 0:
-                shared = company_pool / shop_count
-            else:
-                shared = 0.0
-        else:
-            shared = 0.0
-        return (
-            direct_labor_cost + shared,
-            bool(int(row.get("allocation_row_count") or 0)),
-        )
-
     async def build_profit_basis(
         self,
         year_month: str,
@@ -343,46 +218,33 @@ class ProfitBasisService:
         shop_id: str,
         basis_version: str | None = None,
     ) -> dict[str, Any]:
+        """按**现行口径**算这家店当月的经营利润（供月结归档写快照行用）。
+
+        口径（2026-12-18 业务拍板）::
+
+            店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（**不含人力成本**）
+
+        ⚠️ 这里**不再**扣提成前人力成本（底薪）：
+        底薪是「人的成本」，不是「店的成本」。以前把它连同「无归属成本二次分摊」
+        一起扣进店里，直接把底薪薄的店压成亏损、提成归零
+        （2026-11 实测：直接人力 2,000 对公司池 14,507，两家薄利店各背 7,253.50，
+        利润 626.25 直接变成 −8,114.93）。
+        人力成本现在只在公司层算：底薪 + 提成 + 绩效工资（见业务概览「当月总成本」）。
+        """
         basis_version = basis_version or await LaborCostPolicyService(
             self.db
         ).get_profit_basis_version(year_month)
-        # 「仅 A 类成本」是历史口径，只为复现历史快照保留；
-        # 新写入的一律走当前口径（A 类成本 + 提成前人力成本）。
-        uses_legacy_a_only = LaborCostPolicyService.is_legacy_a_only_basis_version(
-            basis_version
-        )
         orders_profit_amount = await self._load_orders_profit_amount(
             year_month, platform_code, shop_id
         )
-        if uses_legacy_a_only:
-            other_a_class_cost_amount = await self._load_a_class_cost_amount(
-                year_month, platform_code, shop_id
-            )
-        else:
-            other_a_class_cost_amount = await self._load_other_a_class_cost_amount(
-                year_month, platform_code, shop_id
-            )
-        pre_commission_labor_cost_amount = 0.0
-        cost_status = "legacy"
-        if not uses_legacy_a_only:
-            labor_cost_result = await self._load_pre_commission_labor_amount(
-                year_month, platform_code, shop_id
-            )
-            if isinstance(labor_cost_result, tuple):
-                pre_commission_labor_cost_amount, has_labor_allocation = (
-                    labor_cost_result
-                )
-            else:
-                pre_commission_labor_cost_amount = _to_float(labor_cost_result)
-                has_labor_allocation = True
-            cost_status = (
-                "projected" if has_labor_allocation else "missing_labor_allocation"
-            )
-        a_class_cost_amount = (
-            other_a_class_cost_amount + pre_commission_labor_cost_amount
+        other_a_class_cost_amount = await self._load_other_a_class_cost_amount(
+            year_month, platform_code, shop_id
         )
+        pre_commission_labor_cost_amount = 0.0
+        a_class_cost_amount = other_a_class_cost_amount
         b_class_cost_amount = 0.0
         profit_basis_amount = orders_profit_amount - a_class_cost_amount
+        cost_status = "recorded" if other_a_class_cost_amount else "missing_cost"
 
         return {
             "period_month": year_month,

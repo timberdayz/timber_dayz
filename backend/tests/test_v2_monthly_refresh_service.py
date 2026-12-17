@@ -4,7 +4,13 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_v2_monthly_refresh_bootstraps_labor_before_income(monkeypatch):
+async def test_v2_monthly_refresh_runs_single_round_without_labor_bootstrap(monkeypatch):
+    """月结刷新是**单轮**迭代（2026-12-18 口径收敛后）。
+
+    以前要跑两轮：提成回灌到人力成本分摊，分摊再进利润基数，基数又决定提成
+    ⇒ 结果依赖迭代顺序，不是收敛解。
+    现在人力成本不再进结算基数 ⇒ 提成与分摊之间不再有环 ⇒ 一轮就够。
+    """
     from backend.services import v2_monthly_refresh_service as module
 
     calls = []
@@ -75,11 +81,10 @@ async def test_v2_monthly_refresh_bootstraps_labor_before_income(monkeypatch):
 
     assert result["calculation_passes"] == 2
     assert result["profit_basis_shop_count"] == 2
+    # 单轮：草稿工资单 → 算提成 → 工资单 → 人力分摊（留痕） → 归档快照
     assert calls == [
         ("lock", "2026-08"),
         ("payroll", "2026-08", True),
-        ("labor", "2026-08", {}, False),
-        ("basis", "2026-08", False),
         ("income", "2026-08", False),
         ("payroll", "2026-08", False),
         ("labor", "2026-08", {"EMP001": {("shopee", "shop-1"): 10.0}}, False),

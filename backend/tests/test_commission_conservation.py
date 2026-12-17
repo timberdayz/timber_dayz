@@ -12,6 +12,14 @@
 现在公式收敛到唯一真源 :mod:`backend.services.commission_caliber`，
 本守护用**真实服务方法**（而不是再写一遍公式）验证守恒。
 
+金额口径（2026-12-18 业务拍板）也换成了**实时读**::
+
+    店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）
+
+所以替身 DB 提供的是「订单利润」与「店铺费用」两路原始数据，
+让真实读取器 ``ProfitBasisService.load_shop_operating_profit_rows``
+自己算出经营利润 —— 守恒守护走的是**和线上同一条**读法。
+
 守恒断言：
 
     Σ(人维度) == Σ(店维度) == Σ(逐店逐人分摊) == 员工提成总额
@@ -32,24 +40,40 @@ from modules.core.db import (
 )
 
 #: 一组固定输入：两个员工、四家店 —— 含亏损店、未配可分配率的店、跨店员工。
+#:
+#: 口径（2026-12-18 业务拍板）：
+#:
+#:     店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）
+#:
+#: ``profit_basis_amount`` 是这家店**期望的经营利润**；
+#: ``orders_profit_amount`` 与 ``operating_cost_amount`` 是替身 DB 提供的
+#: 两路原始数据，两者相减必须等于 ``profit_basis_amount``。
 INPUTS = {
     "shopee|s1": {
         "profit_basis_amount": 1000.0,
+        "orders_profit_amount": 1300.0,
+        "operating_cost_amount": 300.0,
         "allocatable_profit_rate": 0.25,
         "employees": {"EMP001": 0.5, "EMP002": 0.25},
     },
     "shopee|s2": {
         "profit_basis_amount": 500.0,
+        "orders_profit_amount": 700.0,
+        "operating_cost_amount": 200.0,
         "allocatable_profit_rate": 0.20,
         "employees": {"EMP001": 0.30},
     },
     "shopee|s_loss": {
         "profit_basis_amount": -800.0,  # 亏损店：可分配利润归零
+        "orders_profit_amount": 100.0,
+        "operating_cost_amount": 900.0,
         "allocatable_profit_rate": 0.30,
         "employees": {"EMP002": 0.40},
     },
     "shopee|s_no_rate": {
         "profit_basis_amount": 900.0,  # 未配置可分配率 ⇒ 按 0
+        "orders_profit_amount": 1100.0,
+        "operating_cost_amount": 200.0,
         "allocatable_profit_rate": 0.0,
         "employees": {"EMP001": 0.20},
     },
@@ -60,8 +84,9 @@ TOLERANCE = Decimal("0.05")
 
 
 class _MockResult:
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, mapping_rows=None):
         self._rows = rows or []
+        self._mapping_rows = mapping_rows or []
 
     def scalars(self):
         return self
@@ -69,8 +94,15 @@ class _MockResult:
     def tuples(self):
         return self
 
+    def mappings(self):
+        return self
+
     def all(self):
-        return self._rows
+        return self._mapping_rows or self._rows
+
+    def first(self):
+        rows = self.all()
+        return rows[0] if rows else None
 
     def scalar_one_or_none(self):
         return None
@@ -107,16 +139,48 @@ def _config_rows():
 
 
 def _basis_rows():
+    """月结留痕快照行 —— **不参与任何金额计算**。
+
+    这里故意给一个与经营利润完全不同的数字：哪天代码又去读快照表，
+    守恒测试会立刻变红（而不是悄悄用另一套口径算钱）。
+    """
     return [
         SimpleNamespace(
             period_month="2026-10",
             platform_code=shop_key.split("|")[0],
             shop_id=shop_key.split("|")[1],
-            profit_basis_amount=shop["profit_basis_amount"],
+            profit_basis_amount=999999.0,
             basis_version="SETTLEMENT_BASIS_V1",
             is_locked=True,
             cost_status="ok",
         )
+        for shop_key in INPUTS
+    ]
+
+
+def _metrics_rows():
+    """赛马视图：当月订单利润（金额口径的输入之一）。"""
+    return [
+        {
+            "platform_code": shop_key.split("|")[0],
+            "shop_id": shop_key.split("|")[1],
+            "gmv": shop["orders_profit_amount"],
+            "profit": shop["orders_profit_amount"],
+            "achievement_rate": 80.0,
+        }
+        for shop_key, shop in INPUTS.items()
+    ]
+
+
+def _operating_cost_rows():
+    """费用管理：该店当月成本（不含人力成本）。"""
+    return [
+        {
+            "platform_code": shop_key.split("|")[0],
+            "shop_id": shop_key.split("|")[1],
+            "operating_cost_amount": shop["operating_cost_amount"],
+            "cost_row_count": 1,
+        }
         for shop_key, shop in INPUTS.items()
     ]
 
@@ -170,6 +234,13 @@ def _make_db():
                 return _MockResult(rows=_basis_rows())
             if entity is PerformanceScore:
                 return _MockResult(rows=_score_rows())
+            return _MockResult(rows=[])
+        # 实时读的两路原始数据：订单利润（赛马视图） + 店铺费用（费用管理）
+        sql = str(stmt)
+        if "business_overview_shop_racing_module" in sql:
+            return _MockResult(mapping_rows=_metrics_rows())
+        if "a_class.operating_costs" in sql:
+            return _MockResult(mapping_rows=_operating_cost_rows())
         return _MockResult(rows=[])
 
     db.execute = AsyncMock(side_effect=_execute)

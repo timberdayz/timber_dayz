@@ -1765,7 +1765,7 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(service, "_load_target_summary", fake_load_target_summary)
     monkeypatch.setattr(
-        service, "_load_operating_expenses_summary", AsyncMock(return_value=None)
+        service, "_load_monthly_cost_summary", AsyncMock(return_value=None)
     )
     result = await service.get_business_overview_operational_metrics(
         month="2026-02-01",
@@ -1811,7 +1811,7 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(service, "_load_target_summary", fake_load_target_summary)
     monkeypatch.setattr(
-        service, "_load_operating_expenses_summary", AsyncMock(return_value=None)
+        service, "_load_monthly_cost_summary", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(dashboard_service_module, "date_cls", FakeDate)
     result = await service.get_business_overview_operational_metrics(
@@ -1856,7 +1856,7 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(service, "_load_target_summary", fake_load_target_summary)
     monkeypatch.setattr(
-        service, "_load_operating_expenses_summary", AsyncMock(return_value=None)
+        service, "_load_monthly_cost_summary", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(dashboard_service_module, "date_cls", FakeDate)
     result = await service.get_business_overview_operational_metrics(
@@ -1901,7 +1901,7 @@ async def test_postgresql_dashboard_service_operational_metrics_returns_none_tim
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(service, "_load_target_summary", fake_load_target_summary)
     monkeypatch.setattr(
-        service, "_load_operating_expenses_summary", AsyncMock(return_value=None)
+        service, "_load_monthly_cost_summary", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(dashboard_service_module, "date_cls", FakeDate)
     result = await service.get_business_overview_operational_metrics(

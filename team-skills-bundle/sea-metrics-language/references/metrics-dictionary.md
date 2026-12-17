@@ -498,35 +498,42 @@
 - **「人员成本」是禁用词**。仓库里它至少指三种东西：工资单总成本、提成前人力成本、提成后人力成本。
   一律写全称：**提成前人力成本** / **提成后人力成本**。
 - **「毛利率」不是本组指标**，禁止出现（仓库里「毛利率」指代不唯一）。
-- 「利润基数」一律写全称「**店铺利润基数**」（`profit_basis_amount`）——
-  它**已经扣过一次提成前人力成本**，这是本组指标最容易重复扣减的地方。
+- 「利润基数」一律写全称「**店铺经营利润**」（`profit_basis_amount`）——
+  2026-12-18 起它**只扣该店的经营成本，不扣任何人力成本**。
+  人的成本（底薪 / 提成 / 绩效工资）是**公司级**，一律不进店。
 - 「分配额」一律写全称「**员工侧分配额**」（`employee_allocation_amount`）——
   它**只含提成后**金额（绩效工资 + 提成）。
 
 ## profit-basis-amount
 
-- 中文名：店铺利润基数
+- 中文名：店铺经营利润
 - 标准键：`profit_basis_amount`
 - 层级：老板层 / 经营层
-- 业务定义：**一家店铺当月扣完成本之后、还能拿去分钱的那个数**。
-  它已经扣掉「其他经营成本」和「提成前人力成本」，但**没有**扣绩效工资和提成
-  —— 提成基数是「提成**前**利润」，把提成本身算进成本等于同一笔钱扣两次。
-- 系统统一口径：`finance.shop_profit_basis`（店铺利润基数快照表），
-  **只取非 legacy `A_ONLY_V1` 口径行**（当前口径 `SETTLEMENT_BASIS_V1`；
-  历史口径 `A_ONLY_V1` / `A_PRE_COMMISSION_LABOR_V2` 由
-  `LaborCostPolicyService.is_legacy_a_only_basis_version` 判定并排除）。
-  口径 SSOT 在 `backend/services/labor_cost_policy_service.py`。
-- 公式：`店铺订单利润 − (其他经营成本 + 提成前人力成本)`
-  - **提成前人力成本** = 底薪 + 岗位工资 + 津贴 + 加班费 + 奖金 + 公司承担社保 + 公司承担公积金
-    （字段清单 SSOT：`backend/services/labor_cost_projection_service.py` 的 `PRE_COMMISSION_FIELDS`）
-  - **不含**绩效工资（`performance_salary`）与提成本身（`commission`）
+- 业务定义：**一家店铺当月靠经营赚到的钱**（扣完成本之后、还没分人的那个数）。
+  它**只扣该店的经营成本**，**不扣底薪、不扣提成、不扣绩效工资** ——
+  那些是**人的成本**，不是**店的成本**。
+- 系统统一口径：**实时算**，不读快照行。
+  唯一实现处 `ProfitBasisService.load_shop_operating_profit_rows(year_month)`
+  （`backend/services/profit_basis_service.py`）——
+  统计接口、结算预览、工资单、月结看板、绩效页全部走它，
+  **任何消费方不得自己查表**（守护：`backend/tests/test_profit_basis_single_version.py::Test单一读取器`）。
+- 公式：`店铺当月订单利润 − 费用管理该店当月成本（不含人力成本）`
+  - 订单利润真源：`api.business_overview_shop_racing_module` 的 `profit`
+    （经 `load_shop_monthly_metrics`）
+  - 店铺费用真源：`a_class.operating_costs` 的 `total_amount`（减去历史遗留的 `labor_amount`）
+- ⚠️ **不再有快照 / 锁定 / 参考值**：
+  - 以前有三套读法（快照金额 + 现场估算参考值 + 锁定状态），
+    于是出现「参考值有数、提成却是 0」的自相矛盾。现在只有一套读法，页面永远有数。
+  - `finance.shop_profit_basis` 退化为**月结留痕归档**（月结写一行），**不参与任何金额计算**。
+- ⚠️ **费用未录入按 0 计算**，但由 `cost_recorded` 显式标记 ⇒ 页面提示补录。
+  「费用未录入」**不是**提成为 0 的原因（它只会让经营利润偏高）。
 - 粒度：平台 × 店铺 × 月
 - 适用：判断「这家店这个月真正剩多少可分」；作为员工侧分配额与公司留存的计算起点
 - 不适用：
   - 判断单个员工的收入（那是 `employee_allocation_amount`）
   - 与平台后台的「利润」横向比较（平台口径不扣人力成本）
-  - 直接当公司留存用（必须先汇总到公司级，见 `company_retained_amount`）
-- 配套指标：`employee_allocation_amount`、`company_retained_amount`、`allocation_ratio`
+  - 直接当公司留存用（必须先汇总到公司级，见 `company-profit`）
+- 配套指标：`employee_allocation_amount`、`company-profit`、`monthly-total-cost`
 - 当前状态：`stable`
 
 ## employee-allocation-amount
@@ -543,17 +550,70 @@
   **两者都要计入**。
 - 公式：`Σ(performance_amount + commission_amount)`
 - ⚠️ **只取提成后金额**（绩效工资 + 提成）。
-  **不含提成前人力成本**（底薪、岗位工资、津贴、加班费、奖金、公司承担社保、公司承担公积金）
-  —— 这部分**已经在 `profit_basis_amount` 里扣过一次**，再扣一次就是重复扣减。
+  **不含提成前人力成本**（底薪、岗位工资、津贴、加班费、奖金、公司承担社保、公司承担公积金）——
+  2026-12-18 起，这部分**不再进任何店的经营利润**，而是走
+  `monthly-total-cost` 的「底薪合计」单列。
+- ⚠️ **该表在结算链路上已不参与任何金额计算**：
+  2026-12-18 起，底薪 / 提成 / 绩效工资都是**公司级**数字，不再摊进店。
+  本条目前是**财务结算看板**（`/financial-management`）的口径，
+  与新结算口径的边界待 V2 收敛（见 `docs/superpowers/plans/STATUS.md`）。
 - ⚠️ 引用时**必须写全称**「员工侧分配额」或「提成后人力成本」；
   单独的「人员成本」是禁用词（会被读成含底薪的总额）。
 - 粒度：月（可下钻到店 / 人）
 - 适用：判断「这个月分给员工多少」「利润分出去多少」；做分摊结果核对
 - 不适用：
-  - 当作公司全部人力成本（那会漏掉提成前人力成本，那部分在利润基数里）
+  - 当作公司全部人力成本（那会漏掉底薪合计，那部分在 `monthly-total-cost` 里）
   - 当作某个员工的实发工资（实发还要看工资单，含个税等代扣项）
   - 判断「分得对不对」——金额只说明分了多少，不说明比例是否合理（比例配置是另一件事）
 - 配套指标：`profit_basis_amount`、`company_retained_amount`、`allocation_ratio`
+- 当前状态：`stable`
+
+## monthly-total-cost
+
+- 中文名：当月总成本
+- 标准键：`total_cost_amount`
+- 层级：老板层
+- 业务定义：**当月公司花出去的全部成本**（店铺的经营成本 + 人的成本）。
+- 系统统一口径：**唯一实现处** `MonthlyCostSummaryService.build(year_month)`
+  （`backend/services/monthly_cost_summary_service.py`）——
+  概览页「当月总成本」卡片读它，**前端只渲染后端下发的这一个数，不做拼装**。
+- 公式：`费用合计 + 底薪合计 + 提成合计 + 绩效工资合计`
+  - 费用合计 = `a_class.operating_costs`（店铺口径，不含人力成本）
+  - 底薪合计 = `a_class.salary_structures`（基本工资 + 岗位工资 + 5 项补贴；
+    选取规则复用工资单的 `PayrollGenerationService._pick_salary_structure_for_month`）
+  - 提成合计 = `c_class.employee_commissions.commission_amount`
+  - 绩效工资合计 = `a_class.payroll_records.performance_salary`（排除作废工资单）
+- ⚠️ **筛选语义**：平台 / 店铺筛选只影响**随店走**的部分（订单利润、店铺费用、经营利润）；
+  底薪 / 提成 / 绩效工资是**公司级**，筛选时不变。
+- ⚠️ **人的成本只有这一处**：底薪、提成、绩效工资一律不摊进任何一家店。
+- 粒度：月
+- 适用：判断「这个月公司一共花了多少」；解释概览「当月总成本」的构成
+- 不适用：
+  - 当作某一家店的成本（那是 `profit_basis_amount` 的店铺粒度）
+  - 当作公司利润（那是 `company-profit`）
+- 配套指标：`company-profit`、`profit_basis_amount`
+- 当前状态：`stable`
+
+## company-profit
+
+- 中文名：公司利润
+- 标准键：`company_profit_amount`
+- 层级：老板层
+- 业务定义：**当月公司经营赚到的钱，扣完所有成本之后剩下的部分**。
+- 系统统一口径：**唯一实现处** `MonthlyCostSummaryService.build(year_month)`
+  （`backend/services/monthly_cost_summary_service.py`）；
+  概览页「公司利润」卡片读它。
+- 公式：`Σ 店铺经营利润 − 底薪合计 − 提成合计 − 绩效工资合计`
+- ⚠️ **恒等式**：`Σ订单利润 − 当月总成本 = 公司利润`。
+  服务每次算完当场自检（`identity_ok`，容差 0.01 元）——
+  总成本里少算一笔、或公司利润里多扣一笔，都会在这一行暴露。
+- ⚠️ **亏损按 0 处理**：店铺经营利润为负时，该店不产生可分配利润，但**仍在 Σ 里**。
+- 粒度：月
+- 适用：老板层「这个月公司到底赚了没」
+- 不适用：
+  - 判断单店经营好坏（必须下钻到 `profit_basis_amount` 的店铺粒度）
+  - 当作公司留存（留存还要再扣人工调整，见 `company-retained-amount`）
+- 配套指标：`monthly-total-cost`、`profit_basis_amount`
 - 当前状态：`stable`
 
 ## manual-adjustment-amount
@@ -587,12 +647,16 @@
   `finance.employee_labor_cost_allocations` 之上做只读汇总，**不落新表**）。
 - 公式：`净利润 − 员工侧分配额 − 人工调整额`
   - **净利润** = `Σ 店铺利润基数`（公司级汇总）
+- ⚠️ **口径待 V2 收敛**（2026-12-18 记录）：
+  本条仍是**财务结算看板**（`/financial-management`）的旧口径，
+  而结算链路的金额口径已改为「店铺经营利润（实时算）+ 公司级人力成本」。
+  两条链路尚未合并，看板上的人数与金额不要与结算链路互相引用。
 - 粒度：月
 - 适用：老板层「这个月公司留下多少」；与目标留存对比
 - 不适用：
   - 判断单店经营好坏（必须下钻到 `profit_basis_amount` 的店铺粒度）
-  - 当作利润（它已经扣了员工分配和人工调整，与利润基数不是一回事）
-  - 与历史留存直接比较而不说明口径变更（人员成本口径改过一次，见运行手册签字记录）
+  - 当作利润（它已经扣了员工分配和人工调整，与经营利润不是一回事）
+  - 与历史留存直接比较而不说明口径变更（人员成本口径改过两次，见运行手册签字记录）
 - 配套指标：`profit_basis_amount`、`employee_allocation_amount`、`allocation_ratio`、`over_allocation_flag`
 - 当前状态：`stable`
 
@@ -662,8 +726,13 @@
   - 店铺可分配利润率 = `a_class.shop_commission_config.allocatable_profit_rate`（人工配置，唯一来源）
 - ⚠️ **零系数**：店铺赛马评级、个人绩效分数档位**都不参与提成金额**。
   「分多少，给多少」——提成分摊只看利润基数、可分配率、归属提成比三个因子。
-- ⚠️ **亏损按 0 处理**：店铺利润基数为负时该店可分配利润为 0，提成为 0
+- ⚠️ **亏损按 0 处理**：店铺经营利润为负时该店可分配利润为 0，提成为 0
   （不是负提成）。
+- **「提成为 0」的原因只有一个出处**：`backend/services/commission_reason_service.py`，
+  统计接口 / 结算预览 / 试算三处同源。排查顺序（2026-12-18 定）：
+  未配置可分配率 → 可分配率为 0 → 亏损 → 没人负责 → 提成比没配 → 经营利润为 0。
+  「费用未录入」**不在**这个列表里 —— 它只会让经营利润偏高，不会把提成压成 0，
+  由 `cost_recorded` 标记出来提示补录即可。
 - 粒度：员工 × 店铺 × 月
 - 适用：判断「这个人在这个店这个月分到多少」
 - 不适用：
@@ -734,4 +803,64 @@
   - 当作个人绩效档位（个人看 `performance-score-coefficient`）
   - 跨月直接比较名次（每月池子构成不同）
 - 配套指标：`performance-score-coefficient`
+- 当前状态：`stable`
+
+---
+
+# 变化率口径（业务概览，2026-12-06 起登记）
+
+这一组不是「某个业务量」，而是**同一指标在两个时间点之间的比较方式**。
+它们从前**没有登记过** —— 代码里只有一句顺手写的除法，
+于是「上月亏、本月赚」被显示成「下降 126.52%」（2026-12-06 实测）。
+
+⚠️ **口径真源只有一个**：`backend/services/period_change_caliber.py`（纯函数）。
+后端调用方与前端都**不得**复刻判据；守护见
+`backend/tests/test_period_change_single_source.py` 与
+`frontend/tests/businessOverviewPeriodChange.test.mjs`。
+
+## period-change-rate
+
+- 中文名：环比变化率
+- 标准键：`period_change_rate`
+- 层级：经营层（业务概览的店铺赛马 / 流量排名 / 数据对比 / KPI 卡片）
+- 业务定义：**本期相对上期的变化幅度**
+- 系统统一口径：
+  - **上期 > 0**：给百分比 `(本期 − 上期) ÷ 上期 × 100`
+  - **上期 ≤ 0**：**不给百分比**（见「不适用」）
+  - **方向永远只看「本期比上期大还是小」**，与百分比符号无关
+- 公式：`(本期 − 上期) ÷ 上期 × 100`（仅上期 > 0 时）
+- 状态语义（后端下发 `*_change_state`，前端只做文案映射）：
+  - `normal` —— 上期为正，百分比有意义
+  - `turnaround` —— 扭亏为盈（上期亏、本期赚）
+  - `loss_expanded` —— 亏损扩大
+  - `loss_narrowed` —— 亏损收窄
+  - `loss_flat` —— 亏损持平
+  - `no_baseline` —— 上期缺失或为 0，不计算环比
+- 配套字段（同一个口径模块下发）：
+  - `*_change_direction`：`up` / `down` / `flat` / `none`，**永远给出**
+  - `*_change_amount`：`本期 − 上期` 的绝对额，负基期时业务上真正能用的就是它
+  - `*_change_rate_capped`：`true` 表示幅度超过 **999%**，前端显示 `>999%`（阈值真源在口径模块）
+- 适用：正基期下的规模与效率变化判断
+- 不适用：
+  - **负基期给百分比**（最重要的一条）：「亏损收窄 50%」与「利润增长 50%」在业务上
+    不是一回事，百分比在这里是误导。负基期只给状态结论 + 绝对额
+  - 上期极小导致的量级失真（例：上期 5.93 元、本期 1,372.86 元 ⇒ 23051%）：
+    数字照给但必须标记 `rate_capped`，页面不得展示具体数字
+  - 本身已是比率的指标（利润率 / 达成率 / 转化率）—— 那些用百分点变化
+- 配套指标：`profit`、`gmv`、`order_count`、`avg_order_value`
+- 当前状态：`stable`
+
+## point-change
+
+- 中文名：百分点变化
+- 标准键：`point_change`
+- 层级：经营层
+- 业务定义：**本身已是比率的指标，本期与上期差了多少个百分点**
+- 系统统一口径：`本期 − 上期`，真源同为 `backend/services/period_change_caliber.py`
+- 公式：`本期 − 上期`（单位：pp）
+- ⚠️ **不需要负基期特殊处理**：上期 −24.95%、本期 5.91% 就是「+30.86 个百分点」，
+  这个说法在任何基期下都成立
+- 适用：利润率、达成率、UV/PV 转化率的期间比较
+- 不适用：绝对量指标（销售额、订单数、访客数）—— 那些用 `period-change-rate`
+- 配套指标：`profit_margin`、`achievement_rate`、`conversion_rate`
 - 当前状态：`stable`

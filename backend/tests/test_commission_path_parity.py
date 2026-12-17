@@ -9,6 +9,14 @@
 **同一组输入，5 条路径必须产出完全相同的金额**。
 
 用真实服务方法（而非重写一遍公式）来验证 —— 否则守护自己就成了第 6 套实现。
+
+金额口径（2026-12-18 业务拍板）= **实时读**的店铺经营利润::
+
+    店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）
+
+替身 DB 提供「订单利润」与「店铺费用」两路原始数据，
+让真实读取器 ``ProfitBasisService.load_shop_operating_profit_rows``
+自己算出经营利润 ⇒ 各条路径比的是同一份数。
 """
 
 import asyncio
@@ -32,9 +40,10 @@ from modules.core.db import (
 
 
 class _MockResult:
-    def __init__(self, rows=None, scalar_value=None):
+    def __init__(self, rows=None, scalar_value=None, mapping_rows=None):
         self._rows = rows or []
         self._scalar_value = scalar_value
+        self._mapping_rows = mapping_rows or []
 
     def scalars(self):
         return self
@@ -42,36 +51,81 @@ class _MockResult:
     def tuples(self):
         return self
 
+    def mappings(self):
+        return self
+
     def all(self):
-        return self._rows
+        return self._mapping_rows or self._rows
+
+    def first(self):
+        rows = self.all()
+        return rows[0] if rows else None
 
     def scalar_one_or_none(self):
         return self._scalar_value
 
 
 #: 一组固定输入：两个员工、三家店、含亏损店与未配置可分配率的店
+#:
+#: ``profit_basis_amount`` = 期望的店铺经营利润；
+#: ``orders_profit_amount`` − ``operating_cost_amount`` 必须等于它。
 INPUTS = {
     "shopee|s1": {
         "profit_basis_amount": 1000.0,
+        "orders_profit_amount": 1300.0,
+        "operating_cost_amount": 300.0,
         "allocatable_profit_rate": 0.25,
         "employees": {"EMP001": 0.5, "EMP002": 0.25},
     },
     "shopee|s2": {
         "profit_basis_amount": 500.0,
+        "orders_profit_amount": 700.0,
+        "operating_cost_amount": 200.0,
         "allocatable_profit_rate": 0.20,
         "employees": {"EMP001": 0.30},
     },
     "shopee|s_loss": {
         "profit_basis_amount": -800.0,  # 亏损店：可分配利润归零
+        "orders_profit_amount": 100.0,
+        "operating_cost_amount": 900.0,
         "allocatable_profit_rate": 0.30,
         "employees": {"EMP002": 0.40},
     },
     "shopee|s_no_rate": {
         "profit_basis_amount": 900.0,  # 未配置可分配率 ⇒ 按 0
+        "orders_profit_amount": 1100.0,
+        "operating_cost_amount": 200.0,
         "allocatable_profit_rate": 0.0,
         "employees": {"EMP001": 0.20},
     },
 }
+
+
+def _metrics_rows():
+    """赛马视图：当月订单利润（金额口径的输入之一）。"""
+    return [
+        {
+            "platform_code": shop_key.split("|")[0],
+            "shop_id": shop_key.split("|")[1],
+            "gmv": shop["orders_profit_amount"],
+            "profit": shop["orders_profit_amount"],
+            "achievement_rate": 80.0,
+        }
+        for shop_key, shop in INPUTS.items()
+    ]
+
+
+def _operating_cost_rows():
+    """费用管理：该店当月成本（不含人力成本）。"""
+    return [
+        {
+            "platform_code": shop_key.split("|")[0],
+            "shop_id": shop_key.split("|")[1],
+            "operating_cost_amount": shop["operating_cost_amount"],
+            "cost_row_count": 1,
+        }
+        for shop_key, shop in INPUTS.items()
+    ]
 
 
 def _expected_by_employee():
@@ -274,13 +328,15 @@ class TestPathParity:
                         ]
                     )
                 if entity is ShopProfitBasis:
+                    # 月结留痕快照：**不参与金额计算**。
+                    # 故意给一个不同的数字 —— 哪天代码又去读快照表，这条路径立刻变红。
                     return _MockResult(
                         rows=[
                             SimpleNamespace(
                                 period_month="2026-10",
                                 platform_code=shop_key.split("|")[0],
                                 shop_id=shop_key.split("|")[1],
-                                profit_basis_amount=shop["profit_basis_amount"],
+                                profit_basis_amount=999999.0,
                                 basis_version="SETTLEMENT_BASIS_V1",
                                 is_locked=True,
                                 cost_status="ok",
@@ -305,6 +361,13 @@ class TestPathParity:
                             for shop_key in INPUTS
                         ]
                     )
+                return _MockResult(rows=[])
+            # 实时读的两路原始数据：订单利润（赛马视图） + 店铺费用（费用管理）
+            sql = str(stmt)
+            if "business_overview_shop_racing_module" in sql:
+                return _MockResult(mapping_rows=_metrics_rows())
+            if "a_class.operating_costs" in sql:
+                return _MockResult(mapping_rows=_operating_cost_rows())
             return _MockResult(rows=[])
 
         db.execute = AsyncMock(side_effect=_execute)

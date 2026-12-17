@@ -4,6 +4,12 @@
 ``提成 = max(可分配利润, 0) × 归属提成比``（**零系数**），
 真源在 :mod:`backend.services.commission_caliber`。
 
+金额口径（2026-12-18 业务拍板）::
+
+    店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）
+
+**实时算**，没有快照、没有锁定状态。
+
 前端以前自己乘一遍「利润基数 × 可分配率 × 提成比 × 系数」来显示
 「改了还没保存」的试算值 —— 那是**第二套口径**，页面上的钱会和工资单对不上。
 现在前端只把待保存的**输入**交给本接口，由后端按唯一口径算钱。
@@ -11,7 +17,7 @@
 本守护验证：
 
 1. 试算金额与唯一真源一致（且**不乘任何系数**）；
-2. 亏损（负利润基数）按 0 处理；
+2. 亏损（负经营利润）按 0 处理；
 3. 接口存在、要求管理员权限、只读不写库。
 """
 
@@ -36,15 +42,26 @@ class _ScalarResult:
         return self._rows
 
 
-def _make_db(basis_rows=None, config_rows=None):
-    """构造一个只会返回利润基数 / 可分配率配置的假 DB。"""
+class _MappingsResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+def _make_db(cost_rows=None, config_rows=None):
+    """构造一个只会返回店铺费用 / 可分配率配置的假 DB。"""
 
     db = AsyncMock()
 
     async def _execute(statement, *args, **kwargs):
         text = str(statement)
-        if "shop_profit_basis" in text:
-            return _ScalarResult(basis_rows or [])
+        if "operating_costs" in text:
+            return _MappingsResult(cost_rows or [])
         if "shop_commission_config" in text:
             return _ScalarResult(config_rows or [])
         return _ScalarResult([])
@@ -53,23 +70,36 @@ def _make_db(basis_rows=None, config_rows=None):
     return db
 
 
-def _basis_row(
-    platform_code="shopee",
-    shop_id="S1",
-    profit_basis_amount=480.0,
-    cost_status="complete",
-    basis_version="SETTLEMENT_BASIS_V1",
-):
-    return SimpleNamespace(
-        platform_code=platform_code,
-        shop_id=shop_id,
-        profit_basis_amount=profit_basis_amount,
-        cost_status=cost_status,
-        basis_version=basis_version,
+def _patch_operating_profit(monkeypatch, *, orders_profit=480.0, cost=0.0, recorded=True):
+    """把「订单利润」与「店铺费用」喂给金额口径的唯一读取器。"""
+
+    async def _fake_load_shop_metrics(_db, _year_month):
+        return {
+            "shopee|s1": {
+                "monthly_sales": 1000.0,
+                "monthly_profit": orders_profit,
+                "achievement_rate": 80.0,
+            }
+        }
+
+    monkeypatch.setattr(
+        "backend.services.profit_basis_service.load_shop_monthly_metrics",
+        _fake_load_shop_metrics,
     )
+    rows = []
+    if cost or recorded:
+        rows.append(
+            {
+                "platform_code": "shopee",
+                "shop_id": "s1",
+                "operating_cost_amount": cost,
+                "cost_row_count": 1 if recorded else 0,
+            }
+        )
+    return rows
 
 
-def _config_row(platform_code="shopee", shop_id="S1", rate=0.25):
+def _config_row(platform_code="shopee", shop_id="s1", rate=0.25):
     return SimpleNamespace(
         year_month="2026-10",
         platform_code=platform_code,
@@ -81,7 +111,7 @@ def _config_row(platform_code="shopee", shop_id="S1", rate=0.25):
 def _override(
     employee_code="E001",
     platform_code="shopee",
-    shop_id="S1",
+    shop_id="s1",
     commission_ratio=0.5,
     allocatable_profit_rate=0.25,
 ):
@@ -94,12 +124,10 @@ def _override(
     }
 
 
-def test_estimate_matches_single_source_caliber():
+def test_estimate_matches_single_source_caliber(monkeypatch):
     """试算金额 = 可分配利润 × 归属提成比（零系数）。"""
-    db = _make_db(
-        basis_rows=[_basis_row(profit_basis_amount=480.0)],
-        config_rows=[_config_row(rate=0.25)],
-    )
+    cost_rows = _patch_operating_profit(monkeypatch, orders_profit=480.0)
+    db = _make_db(cost_rows=cost_rows, config_rows=[_config_row(rate=0.25)])
     service = HRIncomeCalculationService(db=db)
 
     result = asyncio.run(service.build_commission_estimate("2026-10", [_override()]))
@@ -111,14 +139,13 @@ def test_estimate_matches_single_source_caliber():
     assert row["profit_basis_amount"] == 480.0
     assert row["allocatable_profit_amount"] == 120.0
     assert row["estimated_commission"] == 60.0
+    assert row["cost_recorded"] is True
 
 
-def test_estimate_does_not_multiply_any_coefficient():
+def test_estimate_does_not_multiply_any_coefficient(monkeypatch):
     """提成零系数：提成比翻倍，金额必须恰好翻倍（无系数介入）。"""
-    db = _make_db(
-        basis_rows=[_basis_row(profit_basis_amount=1000.0)],
-        config_rows=[_config_row(rate=0.25)],
-    )
+    cost_rows = _patch_operating_profit(monkeypatch, orders_profit=1000.0)
+    db = _make_db(cost_rows=cost_rows, config_rows=[_config_row(rate=0.25)])
     service = HRIncomeCalculationService(db=db)
 
     rows = asyncio.run(
@@ -137,12 +164,10 @@ def test_estimate_does_not_multiply_any_coefficient():
     assert rows[1]["estimated_commission"] == 100.0
 
 
-def test_estimate_floors_negative_profit_basis_at_zero():
+def test_estimate_floors_negative_profit_basis_at_zero(monkeypatch):
     """亏损店不产生负提成。"""
-    db = _make_db(
-        basis_rows=[_basis_row(profit_basis_amount=-480.0)],
-        config_rows=[_config_row(rate=0.25)],
-    )
+    cost_rows = _patch_operating_profit(monkeypatch, orders_profit=-480.0)
+    db = _make_db(cost_rows=cost_rows, config_rows=[_config_row(rate=0.25)])
     service = HRIncomeCalculationService(db=db)
 
     row = asyncio.run(service.build_commission_estimate("2026-10", [_override()]))[
@@ -154,17 +179,24 @@ def test_estimate_floors_negative_profit_basis_at_zero():
     assert row["commission_zero_reason"]
 
 
-def test_estimate_reports_missing_basis_instead_of_silently_zero():
-    """没有利润基数时必须给出业务原因，不能静默显示 0。"""
-    db = _make_db(basis_rows=[], config_rows=[_config_row(rate=0.25)])
+def test_estimate_marks_missing_cost_without_blaming_it_for_zero_commission(monkeypatch):
+    """费用未录入 ⇒ 标记出来，但它**不是**提成为 0 的原因。
+
+    订单利润为正时提成照样有；提成为 0 的原因仍然是「经营利润为 0」。
+    """
+    cost_rows = _patch_operating_profit(
+        monkeypatch, orders_profit=480.0, cost=0.0, recorded=False
+    )
+    db = _make_db(cost_rows=cost_rows, config_rows=[_config_row(rate=0.25)])
     service = HRIncomeCalculationService(db=db)
 
     row = asyncio.run(service.build_commission_estimate("2026-10", [_override()]))[
         "rows"
     ][0]
 
-    assert row["cost_status"] == "missing_labor_allocation"
-    assert row["commission_zero_reason"]
+    assert row["cost_recorded"] is False
+    assert row["estimated_commission"] == 60.0
+    assert row["commission_zero_reason"] is None
 
 
 def test_estimate_returns_empty_rows_when_nothing_to_estimate():
@@ -216,7 +248,7 @@ def test_estimate_request_schema_rejects_invalid_ratio():
                 {
                     "employee_code": "E001",
                     "platform_code": "shopee",
-                    "shop_id": "S1",
+                    "shop_id": "s1",
                     "commission_ratio": 1.5,
                     "allocatable_profit_rate": 0.25,
                 }
@@ -278,7 +310,7 @@ def test_estimate_response_contract_is_declared_and_visible():
         "commission_ratio",
         "allocatable_profit_amount",
         "estimated_commission",
-        "cost_status",
+        "cost_recorded",
         "commission_zero_reason",
     }
     assert row_fields == service_row_fields, (

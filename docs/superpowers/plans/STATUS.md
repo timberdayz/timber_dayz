@@ -39,49 +39,45 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.47.0（2026-12-17）
+## 最新发布：v7.48.0（2026-12-18）
 
-- **人员店铺归属三层修复：结算基数口径收敛 + 人员列姓名可读 + 统计缓存失效**
-  - **现象**（生产 2026-11 只读核查）：`EMP260011`（文鹏）在 `tiktok_my_dawie_mall_local` /
-    `tiktok_my_flora_mall_local` 有 2 条 active 归属（比例 0.3）、两店可分配率 100%
-    ⇒ **归属数据是对的**；但归属页「人员」列不显示名字、「预计提成（实发口径）」无数据。
-  - **三个独立根因**：① **展示层** —— 姓名被「共担目标 / 未设岗位」两个 `flex:0 0 auto`
-    标签挤成 0 宽裁掉；② **口径层** —— 统计接口把现场估算当金额、结算预览只读快照
-    ⇒ 同一行「参考值有数、可分配利润也是那个数、实发提成却是 0」；③ **缓存层** ——
-    保存可分配率后 `hr_shop_profit_statistics` 缓存不失效 ⇒ 页面显示旧值，像「配了没用」。
-  - **口径收敛（金额口径 = 快照行）**：新增唯一读取器
-    `ProfitBasisService.load_current_basis_rows(year_month)`，统计接口 / 结算预览 / 工资单三处共用；
-    守护 `test_profit_basis_single_version.py::Test单一读取器` 禁止消费方再自己 `select(ShopProfitBasis)`。
-    现场估算降级为**参考值** `profit_basis_reference_amount`，不参与任何金额计算。
-  - **三态与原因顺序**：结算基数分「未结算 / 未锁定 / 已锁定」；零提成原因里
-    **「快照尚未生成」排在「结算利润为 0」之前**（没快照时基数必然是 0，先说「利润为 0」会查错方向）；
-    唯一出处仍是 `backend/services/commission_reason_service.py`。
-  - **预览不再静默丢行**：去掉 INNER JOIN，非有效经营店铺（账号停用 / 角色非经营店铺）的归属行
-    照常出现、提成为 0 并写明原因（代价：多一次 ShopAccount 查询）。
-  - **写配置即失效缓存**：保存可分配率 / 增删改归属 / 批量 / 复制上月配置之后一律失效统计缓存。
-  - **展示层**：姓名给最小宽度，两个标签收进悬停提示，列宽 180 → 200px；
-    列名改「结算基数」（实发口径）+ 三态标签 + 参考值小字。
-  - **验证**：`pytest backend/tests -k "hr or commission or profit_basis or settlement or payroll"`
-    515 passed / 1 failed（`test_hr_performance_management_view_exposes_adjustment_panel` 为**改动前既有红灯**，
-    已用 `git show HEAD:` 核对确认与本批无关，按上线前规则不越界修）；核心集 86 passed；
-    前端 node 测试 696 全通过；`npx vite build` 通过；`verify_architecture_ssot.py` 4/4 PASS；ruff 全过。
-  - **无迁移、无生产数据写入**；回滚 = revert 本批两个提交（`30b48ecb` / `06a8749e`）。
-  - **本地发版门禁**：功能步骤全过（发布 tag 校验 / 远程部署契约 / 角色完整性 / 生产 env / 迁移两段式 /
-    ORM 漂移体检 186 张表 / compose config / 云同步校验 + 快照演练）⇒ exit 0；
-    ⚠️ **本机 Docker 镜像构建一步失败**（`Dockerfile.frontend` 的 `apk add` 拉 Alpine CDN 报 I/O / TLS 错误，
-    **与本批无关**：本批未改任何 Dockerfile 与依赖锁文件）⇒ 镜像构建以 CI 流水线为准，
-    CI 构建失败会在触碰生产前中止发布。
-  - ⚠️ **11 月要出数仍需业务动作**：必须先完成人力成本分摊、生成并锁定利润基数快照
-    （生产 2026-11 仅 shopee 1 行快照且未锁定，`finance.employee_labor_cost_allocations` 整表 0 行）。
-    运营动作见 `docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4.1。
-  - **生产已发版并验收（2026-12-17 实测）**：run `50050383331` 全绿（Build and Push Images ✓ 6m7s /
-    Deploy to Production ✓ 5m22s）；7 容器全 healthy、应用容器镜像全 **v7.47.0**、内外网
-    `/api/healthz/ready` = ready / **v7.47.0** / database=connected / dashboard=ready；
-    视图重建 35 成功 0 失败；产物含本批代码（前端 `ShopAssignment-*.js/css`、后端
-    `profit_basis_service.py:42` 的 `load_current_basis_rows`）；nginx 最近 2000 条 **0 个 5xx**。
-  - **零数据写入复核（只读 SQL）**：`finance.shop_profit_basis` 仍 1 行（2026-11 shopee 5,946.38 未锁定）、
-    `employee_labor_cost_allocations` 仍 0 行、`a_class.employee_shop_assignments` 仍 2 行（EMP260011
-    两条 tiktok 归属、比例 0.3、active）、`a_class.shop_commission_config` 仍 2 行。
+- **店铺经营利润与当月总成本口径收敛：人力成本不再摊进店**
+  - **现象**（生产 2026-11 只读核查）：两家 tiktok 薄利店被「提成前人力成本 8,253.50」
+    压成亏损 ⇒ 提成归零。`8,253.50 = 文鹏直接分摊 1,000 + 公司池 14,507 × (1,000/2,000)`，
+    而公司池是 **6 个没有店铺归属的员工**的底薪（叶海川 4,000、陈泽伟 3,000、黄嘉矩 3,000、
+    叶大望 3,000、吴丹颖 1,500、系统管理员 7）。
+  - **根因**（不是 bug，是三个概念被混在一起）：① **人的成本摊进了店的成本**；
+    ② **「这家店赚多少」有三套读法**（快照金额 / 现场估算参考值 / 锁定状态）
+    ⇒「参考值有数、提成却是 0」；③ **概览与结算链路各算一遍人力成本** ⇒ 同一个数扣两次。
+  - **口径**（2026-12-18 业务拍板）：
+    `店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）`；
+    `当月总成本 = 费用合计 + 底薪合计 + 提成合计 + 绩效工资合计`；
+    `公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资`；
+    恒等式 `Σ订单利润 − 当月总成本 = 公司利润`。
+  - **落地**：金额口径**实时算**（唯一读取器 `ProfitBasisService.load_shop_operating_profit_rows`，
+    守护 `test_profit_basis_single_version.py::Test单一读取器`）；新增 SSOT 服务
+    `MonthlyCostSummaryService`（当月总成本 + 恒等式当场自检，容差 0.01 元）；
+    删除快照读取器 / 现场估算参考值 / 三态 / 公司池二次分摊 / 底薪摊入 /
+    「缺分摊 ⇒ 不许结算」守卫 / 月结两轮迭代；
+    `finance.shop_profit_basis` 降为**月结留痕**，不参与任何金额计算。
+  - **展示层**：概览「预估费用」→「**当月总成本**」、「预估结算利润基数」→「**公司利润**」，
+    成本明细块改 4 项新拆分（店铺费用 / 底薪 / 提成 / 绩效工资）；
+    归属页「结算基数」→「**店铺经营利润**」，去三态与参考值，加「**费用未录入**」标记。
+  - **「费用未录入」**：按 0 计算但显式标记（`cost_recorded`），
+    **不是**提成为 0 的原因；概览出「N 家店费用未录入」补录清单。
+  - **验证**：pytest backend/tests 全量 **6559 passed / 1 failed**
+    （唯一失败 `test_hr_performance_management_view_exposes_adjustment_panel` 为**改动前既有红灯**，
+    已用 `git show HEAD:` 核对该前端文件与本批**逐字节相同**，按上线前规则不越界修）；
+    前端 node 测试 **696 全通过**；`npx vite build` 通过；
+    `verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致；
+    ruff 本批全部文件通过。
+  - **文档**：ADR `docs/adr/2026-12-18-shop-operating-profit-and-total-cost-caliber.md`；
+    指标词典（`profit_basis_amount` 店铺经营利润、`monthly-total-cost`、`company-profit`、`commission-amount`）
+    + bundle 副本同步；月结 Runbook §2.1/§2.2/§2.4/§2.4.1 + §17.4/§17.5 签字记录。
+  - **⚠️ 跨月不可直接比较**：2026-12 之前的「利润基数」含底薪摊入；补录费用后必须重算该月。
+  - **⚠️ V2 债**：财务结算看板（`/financial-management`）仍是「快照 + 分摊表」旧口径，
+    与结算链路**尚未合并**，两条链路的数不要互相引用。
+  - **无迁移、无生产数据写入**；回滚 = revert 本批提交，或重新部署上一个 tag（v7.47.0）。
 
 ## 已知未落地项
 

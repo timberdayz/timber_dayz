@@ -29,6 +29,9 @@ class _Result:
     def scalars(self):
         return self
 
+    def mappings(self):
+        return self
+
     def all(self):
         return self.rows
 
@@ -47,7 +50,13 @@ def test_controlled_income_audit_reads_confirmed_assignment_snapshot_not_live_as
     )
     live = SimpleNamespace(platform_code="shopee", shop_id="LIVE", commission_ratio=0.1, role="operator")
 
-    async def execute(statement):
+    async def execute(statement, params=None):
+        # 店铺经营利润走实时读取器（2026-12-18）：订单利润 + 店铺费用两路原始数据。
+        sql = str(statement)
+        if "business_overview_shop_racing_module" in sql:
+            return _Result(rows=[])
+        if "a_class.operating_costs" in sql:
+            return _Result(rows=[])
         entity = statement.column_descriptions[0].get("entity")
         rows_by_entity = {
             Employee: _Result(scalar=employee),

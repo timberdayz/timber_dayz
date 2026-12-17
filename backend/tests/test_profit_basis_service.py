@@ -41,7 +41,8 @@ class _MockMappingsResult:
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_uses_orders_profit_minus_a_class_costs(monkeypatch):
+async def test_build_profit_basis_uses_orders_profit_minus_shop_costs(monkeypatch):
+    """店铺经营利润 = 订单利润 − 费用管理该店当月成本（不含人力成本）。"""
     db = AsyncMock()
     service = ProfitBasisService(db)
 
@@ -55,17 +56,16 @@ async def test_build_profit_basis_uses_orders_profit_minus_a_class_costs(monkeyp
             }
         }
 
-    async def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            return _MockMappingsResult([{"a_class_cost_amount": Decimal("1500")}])
-        raise AssertionError(f"unexpected SQL: {sql}")
+    async def fake_load_other_cost(*_args, **_kwargs):
+        return 1500.0
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
         fake_load_shop_metrics,
     )
-    db.execute = AsyncMock(side_effect=fake_execute)
+    monkeypatch.setattr(
+        service, "_load_other_a_class_cost_amount", fake_load_other_cost
+    )
 
     basis = await service.build_profit_basis(
         year_month="2026-03",
@@ -81,18 +81,20 @@ async def test_build_profit_basis_uses_orders_profit_minus_a_class_costs(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_v2_adds_only_pre_commission_labor_cost(monkeypatch):
+async def test_build_profit_basis_never_charges_labor_cost_to_the_shop(monkeypatch):
+    """底薪 / 提成是**人的成本**，不进店的成本（2026-12-18 口径）。
+
+    以前提成前人力成本直接扣进店里，把两家薄利店压成亏损、提成归零
+    （2026-11 实测：利润 626.25 直接变成 −8,114.93）。
+    """
     db = AsyncMock()
     service = ProfitBasisService(db)
 
-    async def fake_load_shop_metrics(db_arg, year_month):
+    async def fake_load_shop_metrics(_db_arg, _year_month):
         return {"shopee|shop-1": {"monthly_profit": 4000}}
 
     async def fake_load_other_cost(*_args, **_kwargs):
         return 1500.0
-
-    async def fake_load_pre_commission_labor(*_args, **_kwargs):
-        return 500.0
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
@@ -100,12 +102,6 @@ async def test_build_profit_basis_v2_adds_only_pre_commission_labor_cost(monkeyp
     )
     monkeypatch.setattr(
         service, "_load_other_a_class_cost_amount", fake_load_other_cost
-    )
-    monkeypatch.setattr(
-        service,
-        "_load_pre_commission_labor_amount",
-        fake_load_pre_commission_labor,
-        raising=False,
     )
 
     basis = await service.build_profit_basis(
@@ -116,16 +112,13 @@ async def test_build_profit_basis_v2_adds_only_pre_commission_labor_cost(monkeyp
     )
 
     assert basis["other_a_class_cost_amount"] == pytest.approx(1500)
-    assert basis["pre_commission_labor_cost_amount"] == pytest.approx(500)
-    assert basis["a_class_cost_amount"] == pytest.approx(2000)
-    assert basis["profit_basis_amount"] == pytest.approx(2000)
-    assert basis["cost_status"] == "projected"
+    assert basis["pre_commission_labor_cost_amount"] == pytest.approx(0)
+    assert basis["profit_basis_amount"] == pytest.approx(2500)
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_v2_marks_missing_labor_allocation_without_reading_v1_rows(
-    monkeypatch,
-):
+async def test_build_profit_basis_marks_missing_cost_when_no_cost_row(monkeypatch):
+    """当月没录费用 ⇒ 成本按 0 计算，但显式标记出来。"""
     db = AsyncMock()
     service = ProfitBasisService(db)
 
@@ -133,10 +126,7 @@ async def test_build_profit_basis_v2_marks_missing_labor_allocation_without_read
         return {"shopee|shop-1": {"monthly_profit": 4000}}
 
     async def fake_load_other_cost(*_args, **_kwargs):
-        return 1500.0
-
-    async def fake_load_labor(*_args, **_kwargs):
-        return (0.0, False)
+        return 0.0
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
@@ -145,7 +135,6 @@ async def test_build_profit_basis_v2_marks_missing_labor_allocation_without_read
     monkeypatch.setattr(
         service, "_load_other_a_class_cost_amount", fake_load_other_cost
     )
-    monkeypatch.setattr(service, "_load_pre_commission_labor_amount", fake_load_labor)
 
     basis = await service.build_profit_basis(
         year_month="2026-08",
@@ -154,17 +143,19 @@ async def test_build_profit_basis_v2_marks_missing_labor_allocation_without_read
         basis_version="SETTLEMENT_BASIS_V1",
     )
 
-    assert basis["pre_commission_labor_cost_amount"] == 0.0
-    assert basis["cost_status"] == "missing_labor_allocation"
+    assert basis["cost_status"] == "missing_cost"
+    assert basis["profit_basis_amount"] == pytest.approx(4000)
 
 
 @pytest.mark.asyncio
-async def test_v2_other_a_cost_excludes_legacy_manual_labor_cost(monkeypatch):
+async def test_other_a_cost_excludes_legacy_manual_labor_cost(monkeypatch):
+    """店铺费用里要扣掉历史遗留的「人力费用」字段。
+
+    人力成本现在走「底薪 / 提成 / 绩效工资」三条独立口径，
+    费用表里再留一份会重复计。
+    """
     db = AsyncMock()
     service = ProfitBasisService(db)
-
-    async def fake_load_shop_metrics(db_arg, year_month):
-        return {"shopee|shop-1": {"monthly_profit": 4000}}
 
     async def fake_execute(stmt, params=None):
         sql = str(stmt)
@@ -172,24 +163,13 @@ async def test_v2_other_a_cost_excludes_legacy_manual_labor_cost(monkeypatch):
         assert "labor_amount" in sql
         return _MockMappingsResult([{"a_class_cost_amount": Decimal("1500")}])
 
-    monkeypatch.setattr(
-        "backend.services.profit_basis_service.load_shop_monthly_metrics",
-        fake_load_shop_metrics,
-    )
-    monkeypatch.setattr(
-        service, "_load_pre_commission_labor_amount", AsyncMock(return_value=500.0)
-    )
     db.execute = AsyncMock(side_effect=fake_execute)
 
-    basis = await service.build_profit_basis(
-        year_month="2026-08",
-        platform_code="Shopee",
-        shop_id="shop-1",
-        basis_version="SETTLEMENT_BASIS_V1",
+    cost_amount = await service._load_other_a_class_cost_amount(
+        "2026-08", "Shopee", "shop-1"
     )
 
-    assert basis["other_a_class_cost_amount"] == pytest.approx(1500)
-    assert basis["profit_basis_amount"] == pytest.approx(2000)
+    assert cost_amount == pytest.approx(1500)
 
 
 @pytest.mark.asyncio
@@ -205,9 +185,6 @@ async def test_build_profit_basis_uses_effective_month_policy_when_version_not_e
     async def fake_load_other_cost(*_args, **_kwargs):
         return 1500.0
 
-    async def fake_load_pre_commission_labor(*_args, **_kwargs):
-        return 500.0
-
     async def fake_version(*_args, **_kwargs):
         return "SETTLEMENT_BASIS_V1"
 
@@ -217,9 +194,6 @@ async def test_build_profit_basis_uses_effective_month_policy_when_version_not_e
     )
     monkeypatch.setattr(
         service, "_load_other_a_class_cost_amount", fake_load_other_cost
-    )
-    monkeypatch.setattr(
-        service, "_load_pre_commission_labor_amount", fake_load_pre_commission_labor
     )
     monkeypatch.setattr(
         "backend.services.labor_cost_policy_service.LaborCostPolicyService.get_profit_basis_version",
@@ -233,7 +207,7 @@ async def test_build_profit_basis_uses_effective_month_policy_when_version_not_e
     )
 
     assert basis["basis_version"] == "SETTLEMENT_BASIS_V1"
-    assert basis["profit_basis_amount"] == pytest.approx(2000)
+    assert basis["profit_basis_amount"] == pytest.approx(2500)
 
 
 @pytest.mark.asyncio
@@ -403,56 +377,10 @@ async def test_lock_profit_basis_snapshots_for_assignments_builds_then_locks_eac
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_prefers_allocated_costs_when_rows_exist(monkeypatch):
-    db = AsyncMock()
-    service = ProfitBasisService(db)
-
-    async def fake_load_shop_metrics(db_arg, year_month):
-        return {
-            "shopee|shop-1": {
-                "monthly_sales": 10000,
-                "monthly_profit": 4000,
-                "achievement_rate": 80,
-            }
-        }
-
-    async def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            return _MockMappingsResult(
-                [
-                    {
-                        "allocated_row_count": 2,
-                        "a_class_cost_amount": Decimal("1500"),
-                    }
-                ]
-            )
-        if "a_class.operating_costs" in sql:
-            raise AssertionError(
-                "operating_costs fallback should not run when allocated rows exist"
-            )
-        raise AssertionError(f"unexpected SQL: {sql}")
-
-    monkeypatch.setattr(
-        "backend.services.profit_basis_service.load_shop_monthly_metrics",
-        fake_load_shop_metrics,
-    )
-    db.execute = AsyncMock(side_effect=fake_execute)
-
-    basis = await service.build_profit_basis(
-        year_month="2026-04",
-        platform_code="Shopee",
-        shop_id="shop-1",
-    )
-
-    assert basis["a_class_cost_amount"] == pytest.approx(1500)
-    assert basis["profit_basis_amount"] == pytest.approx(2500)
-
-
-@pytest.mark.asyncio
-async def test_build_profit_basis_falls_back_to_operating_costs_when_allocated_rows_missing(
+async def test_build_profit_basis_reads_operating_costs_without_soft_deleted_rows(
     monkeypatch,
 ):
+    """店铺费用取自费用管理的经营成本表，已删除的行不计入。"""
     db = AsyncMock()
     service = ProfitBasisService(db)
 
@@ -467,23 +395,12 @@ async def test_build_profit_basis_falls_back_to_operating_costs_when_allocated_r
 
     async def fake_execute(stmt, params=None):
         sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            return _MockMappingsResult(
-                [
-                    {
-                        "allocated_row_count": 0,
-                        "a_class_cost_amount": Decimal("0"),
-                    }
-                ]
-            )
-        if "a_class.operating_costs" in sql:
-            assert "total_amount" in sql
-            assert "deleted_at IS NULL" in sql
-            assert params["year_month"] == "2026-04"
-            assert params["platform_code"] == "Shopee"
-            assert params["shop_id"] == "shop-1"
-            return _MockMappingsResult([{"a_class_cost_amount": Decimal("24023")}])
-        raise AssertionError(f"unexpected SQL: {sql}")
+        assert "a_class.operating_costs" in sql
+        assert "deleted_at IS NULL" in sql
+        assert params["year_month"] == "2026-04"
+        assert params["platform_code"] == "Shopee"
+        assert params["shop_id"] == "shop-1"
+        return _MockMappingsResult([{"a_class_cost_amount": Decimal("24023")}])
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
@@ -503,54 +420,6 @@ async def test_build_profit_basis_falls_back_to_operating_costs_when_allocated_r
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_operating_cost_fallback_excludes_soft_deleted_rows(
-    monkeypatch,
-):
-    db = AsyncMock()
-    service = ProfitBasisService(db)
-
-    async def fake_load_shop_metrics(db_arg, year_month):
-        return {
-            "tiktok|shop-2": {
-                "monthly_sales": 5000,
-                "monthly_profit": 3000,
-                "achievement_rate": 70,
-            }
-        }
-
-    async def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            return _MockMappingsResult(
-                [
-                    {
-                        "allocated_row_count": 0,
-                        "a_class_cost_amount": Decimal("0"),
-                    }
-                ]
-            )
-        if "a_class.operating_costs" in sql:
-            assert "deleted_at IS NULL" in sql
-            return _MockMappingsResult([{"a_class_cost_amount": Decimal("800")}])
-        raise AssertionError(f"unexpected SQL: {sql}")
-
-    monkeypatch.setattr(
-        "backend.services.profit_basis_service.load_shop_monthly_metrics",
-        fake_load_shop_metrics,
-    )
-    db.execute = AsyncMock(side_effect=fake_execute)
-
-    basis = await service.build_profit_basis(
-        year_month="2026-04",
-        platform_code="TikTok",
-        shop_id="shop-2",
-    )
-
-    assert basis["a_class_cost_amount"] == pytest.approx(800)
-    assert basis["profit_basis_amount"] == pytest.approx(2200)
-
-
-@pytest.mark.asyncio
 async def test_build_profit_basis_clamps_negative_basis_to_zero_distributable(
     monkeypatch,
 ):
@@ -566,17 +435,16 @@ async def test_build_profit_basis_clamps_negative_basis_to_zero_distributable(
             }
         }
 
-    async def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            return _MockMappingsResult([{"a_class_cost_amount": Decimal("1200")}])
-        raise AssertionError(f"unexpected SQL: {sql}")
+    async def fake_load_other_cost(*_args, **_kwargs):
+        return 1200.0
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
         fake_load_shop_metrics,
     )
-    db.execute = AsyncMock(side_effect=fake_execute)
+    monkeypatch.setattr(
+        service, "_load_other_a_class_cost_amount", fake_load_other_cost
+    )
 
     basis = await service.build_profit_basis(
         year_month="2026-03",
@@ -599,11 +467,16 @@ async def test_build_profit_basis_returns_zero_when_shop_metrics_missing(monkeyp
     async def fake_load_shop_metrics(db_arg, year_month):
         return {}
 
+    async def fake_load_other_cost(*_args, **_kwargs):
+        return 0.0
+
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
         fake_load_shop_metrics,
     )
-    db.execute = AsyncMock(return_value=_MockMappingsResult([]))
+    monkeypatch.setattr(
+        service, "_load_other_a_class_cost_amount", fake_load_other_cost
+    )
 
     basis = await service.build_profit_basis(
         year_month="2026-03",
@@ -617,44 +490,49 @@ async def test_build_profit_basis_returns_zero_when_shop_metrics_missing(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_build_profit_basis_passes_date_objects_to_a_class_cost_query(
-    monkeypatch,
-):
+async def test_load_shop_operating_profit_rows_is_the_single_money_reader(monkeypatch):
+    """金额口径的唯一读法：订单利润 − 费用管理该店当月成本（不含人力）。
+
+    三件事必须同时成立：
+    1. 经营利润 = 订单利润 − 店铺费用；
+    2. 费用没录时按 0 计算，但 ``cost_recorded`` 显式标出来；
+    3. 有费用、当月没订单的店也要出现（费用是真实发生的）。
+    """
     db = AsyncMock()
     service = ProfitBasisService(db)
 
-    async def fake_load_shop_metrics(db_arg, year_month):
+    async def fake_load_shop_metrics(_db_arg, _year_month):
         return {
-            "shopee|shop-1": {
-                "monthly_sales": 10000,
-                "monthly_profit": 4000,
-                "achievement_rate": 80,
-            }
+            "shopee|shop-1": {"monthly_profit": 4000},
+            "tiktok|shop-2": {"monthly_profit": 100},
         }
 
-    async def fake_execute(stmt, params=None):
-        sql = str(stmt)
-        if "fact_expenses_allocated_day_shop_sku" in sql:
-            assert params["period_start"].isoformat() == "2026-04-01"
-            assert params["next_month"].isoformat() == "2026-05-01"
-            assert not isinstance(params["period_start"], str)
-            assert not isinstance(params["next_month"], str)
-            return _MockMappingsResult([{"a_class_cost_amount": Decimal("1500")}])
-        raise AssertionError(f"unexpected SQL: {sql}")
+    async def fake_load_operating_costs(*_args, **_kwargs):
+        return {
+            "shopee|shop-1": {"amount": 1500.0, "recorded": True},
+            "tiktok|shop-3": {"amount": 300.0, "recorded": True},
+        }
 
     monkeypatch.setattr(
         "backend.services.profit_basis_service.load_shop_monthly_metrics",
         fake_load_shop_metrics,
     )
-    db.execute = AsyncMock(side_effect=fake_execute)
-
-    basis = await service.build_profit_basis(
-        year_month="2026-04",
-        platform_code="Shopee",
-        shop_id="shop-1",
+    monkeypatch.setattr(
+        service, "_load_operating_costs_by_shop", fake_load_operating_costs
     )
 
-    assert basis["profit_basis_amount"] == pytest.approx(2500)
+    rows = await service.load_shop_operating_profit_rows("2026-11")
+
+    assert rows["shopee|shop-1"]["operating_profit_amount"] == pytest.approx(2500)
+    assert rows["shopee|shop-1"]["operating_cost_amount"] == pytest.approx(1500)
+    assert rows["shopee|shop-1"]["cost_recorded"] is True
+    # 费用没录 ⇒ 成本按 0，经营利润偏高，但显式标记出来提示补录
+    assert rows["tiktok|shop-2"]["operating_cost_amount"] == pytest.approx(0)
+    assert rows["tiktok|shop-2"]["cost_recorded"] is False
+    # 有费用、当月没订单的店也要出现
+    assert rows["tiktok|shop-3"]["orders_profit_amount"] == pytest.approx(0)
+    assert rows["tiktok|shop-3"]["operating_profit_amount"] == pytest.approx(-300)
+    assert rows["tiktok|shop-3"]["cost_recorded"] is True
 
 
 @pytest.mark.asyncio

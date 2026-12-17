@@ -308,9 +308,16 @@
                 </el-tag>
               </div>
             </div>
-            <!-- 预估结算利润基数：订单利润减当前已归集费用 -->
+            <!-- 公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资 = 订单利润 − 当月总成本 -->
             <div class="metric-item metric-result-vertical">
-              <div class="metric-label">预估结算利润基数</div>
+              <div class="metric-label">
+                <el-tooltip
+                  content="公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资；等价于「订单利润 − 当月总成本」。"
+                  placement="top"
+                >
+                  <span>公司利润</span>
+                </el-tooltip>
+              </div>
               <div class="metric-value">
                 {{ formatNumber(operationalMetrics.operating_result) }}
               </div>
@@ -354,7 +361,7 @@
                   :content="operationalExpensesTooltip"
                   placement="top"
                 >
-                  <span>预估费用</span>
+                  <span>当月总成本</span>
                 </el-tooltip>
               </div>
               <div class="metric-value">
@@ -369,14 +376,19 @@
             </div>
           </div>
           <div class="operational-cost-breakdown" v-if="operationalMetrics.estimated_expenses != null">
-            <span>其他经营成本 {{ formatNumber(operationalMetrics.other_operating_cost) }}</span>
-            <span>提成前人力 {{ formatNumber(operationalMetrics.pre_commission_labor_cost) }}</span>
-            <span>绩效 {{ formatNumber(operationalMetrics.performance_labor_cost) }}</span>
-            <span>提成 {{ formatNumber(operationalMetrics.commission_labor_cost) }}</span>
-            <span v-if="operationalMetrics.company_public_labor_cost">公共人力 {{ formatNumber(operationalMetrics.company_public_labor_cost) }}</span>
-            <el-tag size="small" :type="operationalMetrics.cost_status === 'confirmed' ? 'success' : 'info'">
-              {{ operationalMetrics.cost_status === 'confirmed' ? '已确认' : '预计' }}
-            </el-tag>
+            <span>店铺费用 {{ formatNumber(operationalMetrics.expense_amount) }}</span>
+            <span>底薪 {{ formatNumber(operationalMetrics.base_salary_amount) }}</span>
+            <span>提成 {{ formatNumber(operationalMetrics.commission_amount) }}</span>
+            <span>绩效工资 {{ formatNumber(operationalMetrics.performance_salary_amount) }}</span>
+            <el-tooltip
+              v-if="(operationalMetrics.shops_missing_cost || []).length"
+              :content="`以下店铺本月费用未录入（成本按 0 计算，经营利润偏高），请到费用管理补录：${(operationalMetrics.shops_missing_cost || []).join('、')}`"
+              placement="top"
+            >
+              <el-tag size="small" type="warning">
+                {{ operationalMetrics.shops_missing_cost.length }} 家店费用未录入
+              </el-tag>
+            </el-tooltip>
           </div>
         </div>
           </el-card>
@@ -2399,18 +2411,20 @@ const operationalMetrics = ref({
   monthly_achievement_rate: null,
   time_gap: null,
   estimated_gross_profit: null,
-  other_operating_cost: null,
-  pre_commission_labor_cost: null,
-  performance_labor_cost: null,
-  commission_labor_cost: null,
-  total_labor_cost: null,
-  company_public_labor_cost: 0,
-  cost_status: 'legacy',
   estimated_expenses: null,
   operating_result: null,
   operating_result_text: '--',
   monthly_order_count: null,
-  today_order_count: null
+  today_order_count: null,
+  // 当月总成本的拆分（后端算好，前端只渲染）
+  expense_amount: null,
+  base_salary_amount: null,
+  commission_amount: null,
+  performance_salary_amount: null,
+  company_profit_amount: null,
+  // 恒等式自检 + 费用未录入清单
+  identity_ok: true,
+  shops_missing_cost: []
 })
 const operationalMeta = ref({
   expenses_source: null,
@@ -2437,19 +2451,21 @@ const operationalExpensesTooltip = computed(() => {
     String(warning).includes('estimated_expenses_missing_for_platform')
   )
   const sourceLabel =
-    source === 'shop_month_rows_sum'
-      ? '来源：经营成本表按平台+店铺+月份汇总。'
-      : source === 'company_month_fallback_sum'
-        ? '来源：经营成本表公司级月汇总兜底。'
-        : source === null
-          ? '来源：经营成本表。'
-          : `来源：${source}。`
+    source === 'monthly_cost_summary_service'
+      ? '来源：当月总成本汇总（后端一次算好，前端只渲染）。'
+      : source === 'shop_month_rows_sum'
+        ? '来源：经营成本表按平台+店铺+月份汇总。'
+        : source === 'company_month_fallback_sum'
+          ? '来源：经营成本表公司级月汇总兜底。'
+          : source === null
+            ? '来源：经营成本表。'
+            : `来源：${source}。`
   const warningLabel = hasPlatformExpenseGap
     ? ' 警告：当前平台筛选下缺少费用归属数据，系统不会回退到全公司费用。'
     : warnings.length
       ? ` 警告：${warnings.join('；')}`
       : ''
-  return `${sourceLabel} 口径：其他经营成本+提成前人力+绩效+提成；提成本身不参与提成计算基数。${warningLabel}`
+  return `口径：当月总成本 = 店铺费用（不含人力成本）+ 底薪 + 提成 + 绩效工资。恒等式：订单利润 − 当月总成本 = 公司利润。${warningLabel}`
 })
 
 // 涨跌方向与图标一律读后端下发的 ``direction``（见下方「环比渲染」）。
@@ -3137,18 +3153,20 @@ const loadOperationalMetrics = async () => {
         monthly_achievement_rate: response.monthly_achievement_rate ?? null,
         time_gap: response.time_gap ?? null,
         estimated_gross_profit: response.estimated_gross_profit ?? null,
-        other_operating_cost: response.other_operating_cost ?? null,
-        pre_commission_labor_cost: response.pre_commission_labor_cost ?? null,
-        performance_labor_cost: response.performance_labor_cost ?? null,
-        commission_labor_cost: response.commission_labor_cost ?? null,
-        total_labor_cost: response.total_labor_cost ?? null,
-        company_public_labor_cost: response.company_public_labor_cost ?? 0,
-        cost_status: response.cost_status ?? 'legacy',
         estimated_expenses: response.estimated_expenses ?? null,
         operating_result: response.operating_result ?? null,
         operating_result_text: response.operating_result_text ?? '--',
         monthly_order_count: response.monthly_order_count ?? null,
-        today_order_count: response.today_order_count ?? response.monthly_order_count ?? null
+        today_order_count: response.today_order_count ?? response.monthly_order_count ?? null,
+        expense_amount: response.expense_amount ?? null,
+        base_salary_amount: response.base_salary_amount ?? null,
+        commission_amount: response.commission_amount ?? null,
+        performance_salary_amount: response.performance_salary_amount ?? null,
+        company_profit_amount: response.company_profit_amount ?? null,
+        identity_ok: response.identity_ok ?? true,
+        shops_missing_cost: Array.isArray(response.shops_missing_cost)
+          ? response.shops_missing_cost
+          : []
       }
     }
   } catch (error) {
@@ -3339,18 +3357,20 @@ const loadCriticalTierBootstrap = async () => {
         monthly_achievement_rate: data.monthly_achievement_rate ?? null,
         time_gap: data.time_gap ?? null,
         estimated_gross_profit: data.estimated_gross_profit ?? null,
-        other_operating_cost: data.other_operating_cost ?? null,
-        pre_commission_labor_cost: data.pre_commission_labor_cost ?? null,
-        performance_labor_cost: data.performance_labor_cost ?? null,
-        commission_labor_cost: data.commission_labor_cost ?? null,
-        total_labor_cost: data.total_labor_cost ?? null,
-        company_public_labor_cost: data.company_public_labor_cost ?? 0,
-        cost_status: data.cost_status ?? 'legacy',
         estimated_expenses: data.estimated_expenses ?? null,
         operating_result: data.operating_result ?? null,
         operating_result_text: data.operating_result_text ?? '--',
         monthly_order_count: data.monthly_order_count ?? null,
-        today_order_count: data.today_order_count ?? data.monthly_order_count ?? null
+        today_order_count: data.today_order_count ?? data.monthly_order_count ?? null,
+        expense_amount: data.expense_amount ?? null,
+        base_salary_amount: data.base_salary_amount ?? null,
+        commission_amount: data.commission_amount ?? null,
+        performance_salary_amount: data.performance_salary_amount ?? null,
+        company_profit_amount: data.company_profit_amount ?? null,
+        identity_ok: data.identity_ok ?? true,
+        shops_missing_cost: Array.isArray(data.shops_missing_cost)
+          ? data.shops_missing_cost
+          : []
       }
     }
 

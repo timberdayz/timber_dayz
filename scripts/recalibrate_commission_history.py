@@ -184,10 +184,10 @@ async def _reopen_month_snapshots(db, year_month: str) -> int:
 async def _compute_new_values(db, year_month: str) -> tuple[dict, dict]:
     """按现行口径算出该月每个人的新金额（**不写库**）。
 
-    ⚠️ 顺序很关键：**先重建利润基数，再算提成**。
-    历史月份的利润基数是 legacy 版本（``A_ONLY_V1`` / ``A_PRE_COMMISSION_LABOR_V2``），
-    现行代码读它们时会跳过 ⇒ 不先重建的话，可分配利润全是 0，提成全被算成 0
-    （实测 2026-07：5 名员工的提成从 276.23 / 39.53 / 645.47 … 全部变成 0）。
+    ⚠️ 2026-12-18 起金额口径**实时算**（订单利润 − 费用管理店铺成本），
+    不再依赖快照行 ⇒ 「不先重建就会算成 0」的老问题不存在了。
+    仍然先重建快照，是为了**归档留痕**与旧月份对齐（`finance.shop_profit_basis`
+    保留写入，不参与任何金额计算）。
 
     返回 ``(按员工的提成, calculate_month 的原始返回)``。
     """
@@ -219,7 +219,8 @@ async def _apply_month(db, year_month: str) -> tuple[int, list[str]]:
 
     走应用里的正规链路（与「店铺绩效管理」页刷新一致）：
 
-    1. ``rebuild_month_v2`` —— 按现行口径重建利润基数；
+    1. ``rebuild_month_v2`` —— 按现行口径重建利润基数（**归档留痕**，
+       不参与金额计算）；金额口径本身是实时算的；
     2. ``calculate_month(commit=False)`` —— 重算提成与绩效画像；
     3. ``PayrollGenerationService.generate_month(...)`` —— 重生成工资单。
 

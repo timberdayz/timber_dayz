@@ -34,8 +34,10 @@
 | advertising_contribution_margin_rate | observe | conditional | 广告前利润 ÷ 商家实收；与平台报表毛利率口径不同，横向比较必须说明来源 | finance |
 | target_roi | observe | conditional | **手填**的平台投放目标，无自动采集；它是意图不是实测 | marketing |
 | platform_reported_roi | observe | conditional | **手抄**的平台实测 ROI，含自然/达人归因 ⇒「达标」≠「赚钱」；归因放大系数拿不到，只提示不给数字 | marketing |
-| profit_basis_amount | stable | yes | 店铺利润基数：订单利润 −（其他经营成本 + 提成前人力成本）；已扣提成前人力成本，绩效工资与提成不在内 | finance |
-| employee_allocation_amount | stable | yes | 只取提成后金额（绩效工资 + 提成）；**不含提成前人力成本**（已在利润基数扣过），口径为人力成本分摊表 | finance |
+| profit_basis_amount | stable | yes | 店铺经营利润：订单利润 − 费用管理该店当月成本（**不含人力成本**）；**实时算**，不读快照行 | finance |
+| employee_allocation_amount | stable | yes | 只取提成后金额（绩效工资 + 提成）；**不含提成前人力成本**（底薪等改走「当月总成本」的底薪合计），口径为人力成本分摊表 | finance |
+| monthly_total_cost | stable | yes | 当月总成本 = 费用合计 + 底薪合计 + 提成合计 + 绩效工资合计；真源 `backend/services/monthly_cost_summary_service.py` | finance |
+| company_profit | stable | yes | 公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资；恒等式「Σ订单利润 − 当月总成本 = 公司利润」当场自检 | finance |
 | manual_adjustment_amount | stable | yes | 人工调整项表汇总，带符号（正数减少公司留存） | finance |
 | company_retained_amount | stable | yes | 看板聚合层只读汇总：净利润 − 员工侧分配额 − 人工调整额 | finance |
 | allocation_ratio | stable | yes | 看板聚合层：(员工侧分配额 + 人工调整额) ÷ 净利润；净利润 ≤ 0 时无意义 | finance |

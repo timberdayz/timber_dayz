@@ -1,12 +1,17 @@
+"""费用管理模块自己的「人力费用」字段合并规则。
+
+⚠️ 概览「预估费用 = 手工费用 + V2 人力投影」的合并口径已于 2026-12-18 下线
+（ADR-2026-12-18）：人力成本不再摊进店，也不再摊进概览的费用，
+概览的「当月总成本」由 `MonthlyCostSummaryService` 一次算好。
+本文件只保留**费用管理页面自己**的「人力费用」字段合并规则。
+"""
+
 from backend.domains.business.routers.expense_management import (
     _merge_labor_cost_for_response,
 )
 from unittest.mock import AsyncMock
-from datetime import date as date_cls
 
 import pytest
-
-from backend.services.postgresql_dashboard_service import PostgresqlDashboardService
 
 
 def test_system_labor_cost_replaces_legacy_labor_component_in_v2_total():
@@ -88,54 +93,3 @@ async def test_projected_labor_cost_uses_fixed_v2_basis_for_all_months(monkeypat
     assert items[1]["labor_cost"] == 350
     assert items[1]["total_cost"] == 1150
     assert items[1]["labor_cost_source"] == "system"
-
-
-@pytest.mark.asyncio
-async def test_business_overview_expenses_merge_manual_cost_and_system_labor_for_shop(
-    monkeypatch,
-):
-    """看板费用口径：手工费用扣掉人力费用后 + V2 投影人力成本。
-
-    佐证：commit 42c97563「不再看 system_config.labor_cost_auto_effective_month，
-    改成看数据本身」—— 现在**先查 V2 投影行**，再决定手工「人力费用」扣不扣；
-    ``LaborCostPolicyService.get_effective_month`` 已不再参与该链路。
-    """
-    from backend.services import postgresql_dashboard_service as module
-
-    class _ScalarResult:
-        def __init__(self, value):
-            self.value = value
-
-        def scalar_one_or_none(self):
-            return self.value
-
-    class _Session:
-        def __init__(self):
-            # 顺序：先查人力成本投影(V2)，再查手工费用。
-            self.execute = AsyncMock(
-                side_effect=[_ScalarResult(350), _ScalarResult(800)]
-            )
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-    session = _Session()
-
-    monkeypatch.setattr(module, "AsyncSessionLocal", lambda: session)
-
-    total = await PostgresqlDashboardService()._load_operating_expenses_summary(
-        date_cls(2026, 8, 1),
-        platform="Shopee",
-        shop_id="shop-1",
-    )
-
-    assert total == 1150.0
-    labor_sql = str(session.execute.await_args_list[0].args[0])
-    manual_sql = str(session.execute.await_args_list[1].args[0])
-    assert "labor_amount" in manual_sql
-    assert "allocation_scope = 'shop'" in labor_sql
-    assert session.execute.await_args_list[0].args[1]["platform_code"] == "shopee"
-    assert session.execute.await_args_list[0].args[1]["shop_id"] == "shop-1"

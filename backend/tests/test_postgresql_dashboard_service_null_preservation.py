@@ -88,14 +88,14 @@ async def test_operational_metrics_aggregation_preserves_missing_values(monkeypa
     ):
         return {"target_amount": None, "target_quantity": None}
 
-    async def fake_load_operating_expenses_summary(
+    async def fake_load_monthly_cost_summary(
         period_month, *, platform=None, shop_id=None
     ):
         return None
 
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(service, "_load_target_summary", fake_load_target_summary)
-    monkeypatch.setattr(service, "_load_operating_expenses_summary", fake_load_operating_expenses_summary)
+    monkeypatch.setattr(service, "_load_monthly_cost_summary", fake_load_monthly_cost_summary)
 
     result = await service.get_business_overview_operational_metrics(
         month="2026-03-01",

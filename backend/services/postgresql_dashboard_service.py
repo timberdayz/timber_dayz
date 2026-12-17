@@ -15,9 +15,7 @@ from backend.services.inventory.inventory_restock_service import (
     build_restock_tier_buckets,
     classify_restock_tier,
 )
-from backend.services.labor_cost_projection_service import (
-    LABOR_COST_CALCULATION_VERSION,
-)
+from backend.services.monthly_cost_summary_service import MonthlyCostSummaryService
 from backend.services.period_change_caliber import (
     attach_period_change_fields,
     attach_point_change_fields,
@@ -1207,106 +1205,47 @@ class PostgresqlDashboardService:
                 "target_quantity": _to_optional_float(row[1]) if row else None,
             }
 
-    async def _load_operating_expenses_summary(
+    async def _load_monthly_cost_summary(
         self,
         period_month: date_cls,
         *,
         platform: str | None = None,
         shop_id: str | None = None,
-    ) -> float | None:
-        """Use the same persisted expense and projected-labor sources as expense management."""
+    ) -> dict[str, Any] | None:
+        """概览「预估费用」= **当月总成本** —— 这一个数的唯一读法。
+
+        口径（2026-12-18 业务拍板）::
+
+            当月总成本 = 费用合计 + 底薪合计 + 提成合计 + 绩效工资合计
+
+        为什么不再在这里「手工费用 + 人力成本投影」
+        ----------------------------------------------
+
+        以前概览的「预估费用」= 费用管理的手工费用 + V2 人力成本投影，
+        而利润基数那边又扣了一次人力 —— **同一个数被算了两遍**，
+        概览和结算链路永远对不上。
+
+        现在人力成本只在这里出现一次：底薪 / 提成 / 绩效工资各自单列，
+        恒等式「Σ订单利润 − 当月总成本 = 公司利润」由
+        :class:`~backend.services.monthly_cost_summary_service.MonthlyCostSummaryService`
+        算完当场自检（``identity_ok``）。
+
+        筛选语义：``platform`` / ``shop_id`` 只影响**随店走**的部分
+        （订单利润、店铺费用、店铺经营利润）；底薪 / 提成 / 绩效工资是
+        公司级的，筛选时不变。
+        """
         year_month = period_month.strftime("%Y-%m")
-        async with AsyncSessionLocal() as session:
-            params: dict[str, Any] = {"year_month": year_month}
-            filters = ["year_month = :year_month", "deleted_at IS NULL"]
-            if platform:
-                filters.append("LOWER(COALESCE(platform_code, '')) = :platform_code")
-                params["platform_code"] = platform.lower()
-            if shop_id:
-                filters.append("shop_id = :shop_id")
-                params["shop_id"] = shop_id
-
-            # ── 先查人力成本投影，再决定手工「人力费用」要不要被扣掉 ──
-            #
-            # 以前这里看的是 system_config.labor_cost_auto_effective_month：
-            # 没配、或月份早于生效月 ⇒ 看板走手工人力费用，
-            # 而薪资链路已经在往 V2 投影里写数 ⇒ **看板与利润基数两套口径**。
-            # 现在改成**看数据本身**：这个月有 V2 投影行就用投影口径
-            # （扣掉手工人力费用、加上投影金额，两边不会重复计）；
-            # 没有投影行就保留手工人力费用 —— 不再依赖一个没人维护的配置开关。
-            labor_filters = [
-                "period_month = :year_month",
-                "calculation_version = :labor_calculation_version",
-            ]
-            if platform:
-                labor_filters.append(
-                    "LOWER(COALESCE(platform_code, '')) = :platform_code"
+        try:
+            async with AsyncSessionLocal() as session:
+                return await MonthlyCostSummaryService(session).build(
+                    year_month, platform=platform, shop_id=shop_id
                 )
-            if shop_id:
-                labor_filters.append("shop_id = :shop_id")
-            if platform or shop_id:
-                labor_filters.append("allocation_scope = 'shop'")
-            # ⚠️ **缺表必须降级而不是抛错**：
-            # 人力成本分摊表属于薪资链路，在部分环境（未跑完迁移的库、
-            # 精简测试库）里可能根本不存在。查不到就退回「手工人力费用」口径，
-            # 而不是让整个看板接口 500 —— 与
-            # ``LaborCostPolicyService.get_effective_month`` 的降级策略一致。
-            try:
-                labor_result = await session.execute(
-                    text(
-                        f"""
-                        SELECT SUM(total_amount)
-                        FROM finance.employee_labor_cost_allocations
-                        WHERE {' AND '.join(labor_filters)}
-                        """
-                    ),
-                    {
-                        **params,
-                        "labor_calculation_version": LABOR_COST_CALCULATION_VERSION,
-                    },
-                )
-                projected_total = _to_optional_float(labor_result.scalar_one_or_none())
-            except SQLAlchemyError as exc:
-                logger.warning(
-                    "[Dashboard] 读取 finance.employee_labor_cost_allocations 失败，"
-                    "本次退回手工人力费用口径：%s",
-                    exc,
-                )
-                await session.rollback()
-                projected_total = None
-            use_projected_labor = projected_total is not None
-
-            manual_result = await session.execute(
-                text(
-                    f"""
-                    SELECT SUM(
-                        CASE WHEN COALESCE(total_amount, 0) <> 0
-                            THEN total_amount
-                            ELSE COALESCE(rent_amount, 0)
-                                + COALESCE(marketing_amount, 0)
-                                + COALESCE(utility_amount, 0)
-                                + COALESCE(ai_token_amount, 0)
-                                + COALESCE(labor_amount, 0)
-                                + COALESCE(other_amount, 0)
-                        END
-                        - CASE WHEN :use_projected_labor THEN COALESCE(labor_amount, 0) ELSE 0 END
-                    )
-                    FROM a_class.operating_costs
-                    WHERE {' AND '.join(filters)}
-                    """
-                ),
-                {**params, "use_projected_labor": use_projected_labor},
+        except SQLAlchemyError as exc:
+            # 缺表 / 连接异常 ⇒ 这张卡片显示 "--"，而不是让整个概览 500。
+            logger.warning(
+                "[Dashboard] 读取当月总成本失败，概览暂不显示预估费用：%s", exc
             )
-            # ⚠️ 这里**不能**用 COALESCE(SUM(...), 0)：
-            # 「没有可见费用行」和「费用合计为 0」是两回事，前端要的是 None（显示 "--"，
-            # 并隐藏成本明细块），见 frontend/src/domains/business/views/BusinessOverview.vue。
-            # SUM 在无行时返回 NULL，正好用来区分这两种情况。
-            manual_total = _to_optional_float(manual_result.scalar_one_or_none())
-            if not use_projected_labor:
-                return manual_total
-            if manual_total is None and projected_total is None:
-                return None
-            return round((manual_total or 0.0) + (projected_total or 0.0), 2)
+            return None
 
     def _business_overview_kpi_period_key(
         self, granularity: str, period_key: date_cls
@@ -2594,6 +2533,13 @@ class PostgresqlDashboardService:
             params["shop_id"] = shop_id
 
         rows = await self._fetch_rows(query, params)
+        # 字段说明（口径 2026-12-18）：
+        #   estimated_gross_profit —— 订单利润（orders 原始利润字段聚合）
+        #   estimated_expenses     —— 当月总成本（费用 + 底薪 + 提成 + 绩效工资）
+        #   operating_result       —— 公司利润 = 订单利润 − 当月总成本
+        # 旧的人力拆分字段（other_operating_cost / pre_commission_labor_cost /
+        # performance_labor_cost / commission_labor_cost / total_labor_cost /
+        # company_public_labor_cost）随「人力成本不再摊进店」一并下线。
         total = {
             "monthly_target": None,
             "monthly_total_achieved": None,
@@ -2601,27 +2547,39 @@ class PostgresqlDashboardService:
             "monthly_achievement_rate": None,
             "time_gap": None,
             "estimated_gross_profit": None,
-            "other_operating_cost": None,
-            "pre_commission_labor_cost": None,
-            "performance_labor_cost": None,
-            "commission_labor_cost": None,
-            "total_labor_cost": None,
-            "company_public_labor_cost": 0.0,
             "estimated_expenses": None,
             "operating_result": None,
             "monthly_order_count": None,
             "today_order_count": None,
+            # 当月总成本的拆分（后端下发，前端只渲染）
+            "expense_amount": None,
+            "base_salary_amount": None,
+            "commission_amount": None,
+            "performance_salary_amount": None,
+            "company_profit_amount": None,
+            # 恒等式自检 + 费用未录入清单
+            "identity_ok": True,
+            "shops_missing_cost": [],
         }
         meta: dict[str, Any] = {
             "profit_source": "orders_raw_profit_field",
             "target_source": "sql_operational_metrics_module",
-            "expenses_source": "shop_month_rows_sum",
-            "operating_result_source": "sql_operational_metrics_module",
+            "expenses_source": "monthly_cost_summary_service",
+            "operating_result_source": "service_calculated_from_profit_and_total_cost",
             "service_enriched_fields": [],
             "warnings": [],
         }
-        numeric_total_keys = tuple(
-            key for key in total if key != "company_public_labor_cost"
+        numeric_total_keys = (
+            "monthly_target",
+            "monthly_total_achieved",
+            "today_sales",
+            "monthly_achievement_rate",
+            "time_gap",
+            "estimated_gross_profit",
+            "estimated_expenses",
+            "operating_result",
+            "monthly_order_count",
+            "today_order_count",
         )
         cost_statuses: list[str] = []
         for row in rows:
@@ -2652,50 +2610,45 @@ class PostgresqlDashboardService:
             total["monthly_target"] = round(target_summary["target_amount"], 2)
             meta["target_source"] = "service_target_summary"
             meta["service_enriched_fields"].append("monthly_target")
-        loaded_expenses = await self._load_operating_expenses_summary(
+        loaded_expenses = await self._load_monthly_cost_summary(
             period_month,
             platform=platform,
             shop_id=shop_id,
         )
-        if platform is None and shop_id is None:
-            public_labor_rows = await self._fetch_rows(
-                """
-                SELECT
-                    COALESCE(SUM(total_amount), 0) AS company_public_labor_cost
-                FROM finance.employee_labor_cost_allocations
-                WHERE period_month = :period_month
-                  AND allocation_scope = 'company'
-                  AND calculation_version = :labor_calculation_version
-                """,
-                {
-                    "period_month": period_month.strftime("%Y-%m"),
-                    "labor_calculation_version": LABOR_COST_CALCULATION_VERSION,
-                },
-            )
-            if public_labor_rows:
-                public_labor_cost = (
-                    _to_optional_float(
-                        public_labor_rows[0].get("company_public_labor_cost")
-                    )
-                    or 0.0
-                )
-                total["company_public_labor_cost"] = public_labor_cost
-                if total["total_labor_cost"] is not None:
-                    total["total_labor_cost"] += public_labor_cost
-                meta["service_enriched_fields"].append("company_public_labor_cost")
         if loaded_expenses is not None:
-            total["estimated_expenses"] = loaded_expenses
-            meta["expenses_source"] = "expense_management_month_summary"
-            meta["service_enriched_fields"].append("estimated_expenses")
+            # 概览「预估费用」= 当月总成本（一个数，前端不做任何优化）。
+            total["estimated_expenses"] = loaded_expenses["total_cost_amount"]
+            # 明细拆分：只为了让人看清这个数是怎么来的，加起来必须等于它。
+            total["expense_amount"] = loaded_expenses["expense_amount"]
+            total["base_salary_amount"] = loaded_expenses["base_salary_amount"]
+            total["commission_amount"] = loaded_expenses["commission_amount"]
+            total["performance_salary_amount"] = loaded_expenses[
+                "performance_salary_amount"
+            ]
+            total["company_profit_amount"] = loaded_expenses["company_profit_amount"]
+            total["identity_ok"] = loaded_expenses["identity_ok"]
+            total["shops_missing_cost"] = loaded_expenses["shops_missing_cost"]
+            meta["expenses_source"] = "monthly_cost_summary_service"
+            meta["operating_result_source"] = (
+                "service_calculated_from_profit_and_total_cost"
+            )
+            meta["service_enriched_fields"].extend(
+                [
+                    "estimated_expenses",
+                    "expense_amount",
+                    "base_salary_amount",
+                    "commission_amount",
+                    "performance_salary_amount",
+                    "company_profit_amount",
+                ]
+            )
         if (
             total["estimated_gross_profit"] is not None
             and total["estimated_expenses"] is not None
         ):
+            # 恒等式：Σ订单利润 − 当月总成本 = 公司利润。
             total["operating_result"] = round(
                 total["estimated_gross_profit"] - total["estimated_expenses"], 2
-            )
-            meta["operating_result_source"] = (
-                "service_calculated_from_profit_and_expenses"
             )
             meta["service_enriched_fields"].append("operating_result")
 

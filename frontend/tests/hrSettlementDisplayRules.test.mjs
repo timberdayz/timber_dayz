@@ -103,9 +103,13 @@ test('零提成原因能取出来，没有原因时返回空串', () => {
   assert.equal(hasCommissionZeroReason(null), false)
 })
 
-test('结算基数（参考）提示说清参考值与实发口径的区别', () => {
-  assert.match(PROFIT_BASIS_REFERENCE_HINT, /参考/)
-  // 必须讲清楚「实发提成按结算快照算」，否则运营会拿这一列去核提成
-  assert.match(PROFIT_BASIS_REFERENCE_HINT, /结算快照/)
+test('店铺经营利润提示说清口径与「费用未录入」', () => {
+  // 2026-12-18 起没有快照、没有参考值：提示必须讲清新口径。
+  assert.match(PROFIT_BASIS_REFERENCE_HINT, /店铺经营利润/)
+  assert.match(PROFIT_BASIS_REFERENCE_HINT, /订单利润/)
+  assert.match(PROFIT_BASIS_REFERENCE_HINT, /不含人力成本/)
+  assert.match(PROFIT_BASIS_REFERENCE_HINT, /费用未录入/)
+  assert.doesNotMatch(PROFIT_BASIS_REFERENCE_HINT, /参考/)
+  assert.doesNotMatch(PROFIT_BASIS_REFERENCE_HINT, /结算快照/)
   assert.doesNotMatch(PROFIT_BASIS_REFERENCE_HINT, /提成计算基数/)
 })

@@ -14,6 +14,10 @@
  * 2. 考核 / 结算状态 -> 徽标文案与颜色；
  * 3. 「提成为 0」的业务原因，以及「没配」和「配成 0」的区别。
  *
+ * ⚠️ 结算基数不再有「未结算 / 未锁定 / 已锁定」三态：
+ * 店铺经营利润改成**实时算**（订单利润 − 费用管理该店成本），页面永远有数，
+ * 所以「快照有没有生成 / 锁没锁」这套状态对运营没有意义，全部删除。
+ *
  * 术语对照（给运营看）：
  *   - 绩效系数 = 个人绩效分数档位系数，**只影响绩效工资**，不参与提成金额；
  *   - 赛马评级 = min(该店排名档位系数, 该店分数档位系数)，
@@ -56,57 +60,22 @@ export function isHistoricalBasisVersion(version) {
 }
 
 /**
- * 「结算基数」列的表头提示。
+ * 「店铺经营利润」列的表头提示。
  *
- * 这一列是**实发口径**的利润基数：可分配利润、预计提成都按它算，
- * 与工资单同源（以前统计页拿现场估算顶替金额，才会出现「参考有数、提成是 0」）。
+ * 口径（2026-12-18 业务拍板）：店铺经营利润 = 当月订单利润 − 费用管理该店当月成本
+ * （**不含人力成本**）。可分配利润、预计提成都按它算，与工资单同源。
  *
- * 本月还没生成快照的店铺：这里显示 0 并标注「未结算」，
- * 旁边的小字是现场估算**参考值**，只用来解释「为什么提成为 0」，不参与金额。
+ * 标记「费用未录入」的店铺：当月成本按 0 计算 ⇒ 经营利润偏高，
+ * 请到费用管理补录后刷新。这是**提示**，不是「这家店不算」的闸门。
  */
 export const PROFIT_BASIS_REFERENCE_HINT =
-  '实发口径的利润基数：可分配利润、预计提成都按它计算，与工资单同源。' +
-  '本月尚未生成结算快照的店铺显示 ¥0.00 并标注「未结算」，' +
-  '旁边的小字是现场估算参考值，仅用于解释「为什么提成为 0」，不参与任何金额。'
+  '店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）。' +
+  '可分配利润、预计提成都按它计算，与工资单同源。' +
+  '标记「费用未录入」的店铺表示当月成本按 0 计算、经营利润偏高，请到费用管理补录。'
 
-/**
- * 结算基数快照的**状态**标签。
- *
- * 业务上这是「这家店本月到底能不能算提成」的第一道闸门：
- *   * 未结算 —— 本月还没生成利润基数快照 ⇒ 提成无从谈起（先做月度结算）；
- *   * 未锁定 —— 快照已生成但还没锁定 ⇒ 金额仍是预估（工资单确认后自动锁定）；
- *   * 已锁定 —— 金额已定稿，页面上的数就是最终数。
- *
- * @param {Object} row 店铺行（需含 profit_basis_available / profit_basis_locked）
- * @returns {{ label: string, type: string, text: string }}
- */
-export function describeProfitBasisState(row) {
-  const available = Boolean(row?.profit_basis_available)
-  if (!available) {
-    return {
-      label: '未结算',
-      type: 'warning',
-      text: '本月尚未生成利润基数快照，提成暂不可计算：请先完成人力成本分摊并生成/锁定利润基数'
-    }
-  }
-  if (!Boolean(row?.profit_basis_locked)) {
-    return {
-      label: '未锁定',
-      type: 'info',
-      text: '本月利润基数快照尚未锁定，当前金额为预估（工资单确认后自动锁定）'
-    }
-  }
-  return {
-    label: '已锁定',
-    type: 'success',
-    text: '本月利润基数快照已锁定，页面金额即为最终口径'
-  }
-}
-
-/** 该店本月是否已经进入结算口径（快照已生成）。 */
-export function hasProfitBasisSnapshot(row) {
-  return Boolean(row?.profit_basis_available)
-}
+/** 「费用未录入」标记的说明文案。 */
+export const COST_NOT_RECORDED_HINT =
+  '该店当月费用未录入：成本按 0 计算，店铺经营利润偏高，请到费用管理补录后刷新。'
 
 /**
  * 系数显示：没有值就显示「—」，不要显示 0。
@@ -206,7 +175,7 @@ export function describeShopProfitTag(row) {
   const basis = Number(row?.profit_basis_amount)
   const profit = Number(row?.monthly_profit)
   if (Number.isFinite(basis) && basis < 0) {
-    return { label: '亏损', type: 'danger', text: '本店本月结算利润为负（亏损），按规则不计提成' }
+    return { label: '亏损', type: 'danger', text: '本店本月经营利润为负（亏损），按规则不计提成' }
   }
   if (Number.isFinite(profit) && profit < 0) {
     return { label: '亏损', type: 'danger', text: '本店本月利润为负（亏损），按规则不计提成' }

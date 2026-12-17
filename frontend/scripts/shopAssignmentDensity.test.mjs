@@ -48,14 +48,14 @@ test('成本明细压成一行摘要，完整明细进 tooltip', () => {
     pageSource.includes('<el-tooltip'),
     '成本明细的完整明细必须放进 tooltip'
   )
-  // 三项金额标签仍要出现（tooltip 里逐项列出）
-  for (const label of ['其他经营成本', '提成前人力成本', 'A类成本']) {
+  // 两项金额标签仍要出现（tooltip 里逐项列出）
+  for (const label of ['订单利润', '店铺费用（不含人力成本）']) {
     assert.ok(pageSource.includes(label), `tooltip 里必须保留「${label}」`)
   }
-  // 缺少人力成本分摊的警示不得丢
+  // 费用未录入的标记不得丢
   assert.ok(
-    pageSource.includes('缺少人力成本分摊'),
-    '「缺少人力成本分摊」警示必须保留'
+    pageSource.includes('费用未录入'),
+    '「费用未录入」标记必须保留'
   )
   assert.ok(
     pageSource.includes('共同承接店铺目标'),

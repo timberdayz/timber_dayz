@@ -218,11 +218,11 @@ def test_business_overview_frontend_groups_kpis_and_allows_wrapping():
 
 
 def test_business_overview_frontend_expense_tooltip_includes_labor_cost():
-    """成本明细口径 = 其他经营成本 + 提成前人力 + 绩效 + 提成。
+    """概览成本明细 = 店铺费用 + 底薪 + 提成 + 绩效工资（= 当月总成本）。
 
-    2026-08-05(commit ``2a5af9fd``「feat: project labor costs from payroll」)起,
-    看板不再显示单一的「人力费用」, 而是把薪资链路投影出来的成本拆成四段展示
-    (与 ``api.business_overview_operational_metrics_module`` 的输出列一一对应)。
+    口径见 ADR-2026-12-18。旧的「其他经营成本 + 提成前人力 + 绩效 + 提成」
+    已下线：人力成本不再摊进店，也不再摊进概览的费用，
+    而是由后端一次算好「当月总成本」这**一个数**，前端只渲染。
     """
     text = Path("frontend/src/domains/business/views/BusinessOverview.vue").read_text(
         encoding="utf-8",
@@ -230,15 +230,24 @@ def test_business_overview_frontend_expense_tooltip_includes_labor_cost():
     )
 
     for breakdown in (
-        "<span>其他经营成本 {{ formatNumber(operationalMetrics.other_operating_cost) }}</span>",
-        "<span>提成前人力 {{ formatNumber(operationalMetrics.pre_commission_labor_cost) }}</span>",
-        "<span>绩效 {{ formatNumber(operationalMetrics.performance_labor_cost) }}</span>",
-        "<span>提成 {{ formatNumber(operationalMetrics.commission_labor_cost) }}</span>",
+        "<span>店铺费用 {{ formatNumber(operationalMetrics.expense_amount) }}</span>",
+        "<span>底薪 {{ formatNumber(operationalMetrics.base_salary_amount) }}</span>",
+        "<span>提成 {{ formatNumber(operationalMetrics.commission_amount) }}</span>",
+        "<span>绩效工资 {{ formatNumber(operationalMetrics.performance_salary_amount) }}</span>",
     ):
         assert breakdown in text
 
-    assert "其他经营成本+提成前人力+绩效+提成" in text
+    assert "当月总成本 = 店铺费用（不含人力成本）+ 底薪 + 提成 + 绩效工资" in text
     assert "人力费用" not in text
+    # 旧的人力拆分字段不得再出现
+    for legacy_field in (
+        "operationalMetrics.other_operating_cost",
+        "operationalMetrics.pre_commission_labor_cost",
+        "operationalMetrics.performance_labor_cost",
+        "operationalMetrics.commission_labor_cost",
+        "operationalMetrics.company_public_labor_cost",
+    ):
+        assert legacy_field not in text, f"旧口径字段仍在前端：{legacy_field}"
 
 
 def test_business_overview_frontend_renders_freshness_alert():

@@ -41,7 +41,6 @@ from modules.core.db import (
     PerformanceConfig,
     PerformanceScore,
     SalesTarget,
-    ShopProfitBasis,
     ShopAlert,
     TargetBreakdown,
     OperationPerformanceShopScope,
@@ -72,7 +71,6 @@ from backend.services.payroll_period_lock_service import (
     PayrollPeriodLockService,
 )
 from backend.services.profit_basis_service import ProfitBasisService
-from backend.services.labor_cost_policy_service import LaborCostPolicyService
 from backend.services.postgresql_shop_metrics_service import (
     load_shop_monthly_metrics,
     load_shop_monthly_target_achievement,
@@ -257,54 +255,41 @@ async def _load_profit_basis_for_performance(
     period: str,
     source_rows: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Dict[str, Any]]:
-    """Return locked formal bases where available, otherwise a current forecast basis."""
+    """读取这些店当月的**店铺经营利润**（金额口径的唯一读法）。
+
+    口径（2026-12-18 业务拍板）::
+
+        店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（**不含人力成本**）
+
+    以前这里是「锁定快照优先、否则用现场估算」两套读法，
+    现在统一为**实时算**的一处实现
+    （:meth:`ProfitBasisService.load_shop_operating_profit_rows`），
+    与归属页、结算预览、工资单同源。
+    """
     source_keys = {
         f"{str(row.get('platform_code') or '').lower()}|{row.get('shop_id') or ''}"
         for row in source_rows.values()
         if row.get("platform_code") and row.get("shop_id")
     }
-    basis_version = await LaborCostPolicyService(db).get_profit_basis_version(period)
-    snapshot_rows = (
-        (
-            await db.execute(
-                select(ShopProfitBasis).where(
-                    ShopProfitBasis.period_month == period,
-                    ShopProfitBasis.basis_version == basis_version,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    rows = await ProfitBasisService(db).load_shop_operating_profit_rows(period)
     basis_by_shop: Dict[str, Dict[str, Any]] = {}
-    for row in snapshot_rows:
-        key = f"{str(getattr(row, 'platform_code', '') or '').lower()}|{getattr(row, 'shop_id', '') or ''}"
-        if key not in source_keys or not bool(getattr(row, "is_locked", False)):
+    for key, values in rows.items():
+        if key not in source_keys:
             continue
         basis_by_shop[key] = {
-            "profit_basis_amount": float(
-                getattr(row, "profit_basis_amount", 0.0) or 0.0
-            ),
-            "basis_version": getattr(row, "basis_version", "SETTLEMENT_BASIS_V1"),
-            "calculation_mode": "formal",
-            "source": "finance.shop_profit_basis",
+            "profit_basis_amount": float(values["operating_profit_amount"]),
+            "basis_version": "SETTLEMENT_BASIS_V1",
+            "calculation_mode": "realtime",
+            "source": "profit_basis_service.load_shop_operating_profit_rows",
         }
-
-    basis_service = ProfitBasisService(db)
     for key in source_keys:
         if key in basis_by_shop:
             continue
-        platform_code, shop_id = key.split("|", 1)
-        forecast = await basis_service.build_profit_basis(
-            year_month=period,
-            platform_code=platform_code,
-            shop_id=shop_id,
-        )
         basis_by_shop[key] = {
-            "profit_basis_amount": float(forecast.get("profit_basis_amount") or 0.0),
-            "basis_version": forecast.get("basis_version", "SETTLEMENT_BASIS_V1"),
-            "calculation_mode": "forecast",
-            "source": "forecast.profit_basis",
+            "profit_basis_amount": 0.0,
+            "basis_version": "SETTLEMENT_BASIS_V1",
+            "calculation_mode": "realtime",
+            "source": "profit_basis_service.load_shop_operating_profit_rows",
         }
     return basis_by_shop
 

@@ -10,21 +10,24 @@ const source = fs.readFileSync(
   'utf8'
 )
 
-test('ShopAssignment page shows settlement basis as the real money caliber', () => {
+test('ShopAssignment page shows operating profit as the real money caliber', () => {
   assert.equal(source.includes('当月利润'), true)
-  // 列标题是「结算基数」：这一列现在是**实发口径**的利润基数，
+  // 列标题是「店铺经营利润」：这一列是**实发口径**的经营利润，
   // 可分配利润与预计提成都按它算（与工资单同源）。
-  // 现场估算只作为参考值单独标注，不参与金额。
   assert.equal(source.includes('结算基数（参考）'), false)
   assert.equal(source.includes('提成计算基数'), false)
-  assert.equal(source.includes('结算基数'), true)
+  assert.equal(source.includes('店铺经营利润'), true)
   assert.equal(source.includes('profit_basis_amount'), true)
-  assert.equal(source.includes('profit_basis_reference_amount'), true)
   assert.equal(source.includes('PROFIT_BASIS_REFERENCE_HINT'), true)
-  // 快照状态（未结算 / 未锁定 / 已锁定）必须显式呈现，
-  // 否则「为什么这家店提成为 0」仍然说不清楚。
-  assert.equal(source.includes('describeProfitBasisState'), true)
-  assert.equal(source.includes('hasProfitBasisSnapshot'), true)
+  // 旧的三态 / 参考值 / 缺分摊告警必须全部退场：
+  // 金额口径实时算，没有快照与锁定；人力成本不再进店。
+  assert.equal(source.includes('describeProfitBasisState'), false)
+  assert.equal(source.includes('hasProfitBasisSnapshot'), false)
+  assert.equal(source.includes('profit_basis_reference_amount'), false)
+  assert.equal(source.includes('缺少人力成本分摊'), false)
+  // 「费用未录入」标记必须保留（提示补录，不是「提成为 0」的原因）
+  assert.equal(source.includes('cost_recorded'), true)
+  assert.equal(source.includes('费用未录入'), true)
 })
 
 test('ShopAssignment page never squeezes the employee name out of the person cell', () => {

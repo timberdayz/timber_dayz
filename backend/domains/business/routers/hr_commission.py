@@ -1104,73 +1104,40 @@ async def _load_profit_basis_map(
     db: AsyncSession,
     year_month: str,
     shop_list: List[Dict[str, Any]],
-    basis_version: str | None = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """读每家店当月的利润基数：**金额口径（快照）+ 参考值（现场估算）**。
+    """读每家店当月的**店铺经营利润** —— 金额口径的唯一读法。
 
-    口径（SSOT）
-    ------------
-    * ``profit_basis_amount`` —— **金额口径**，只来自
-      :meth:`ProfitBasisService.load_current_basis_rows`（当月现行口径快照行）。
-      统计页的可分配利润、店铺提成合计、结算预览、工资单全部用这一个值，
-      不会再出现「统计页有数、预览页是 0」的两套口径。
-    * ``profit_basis_reference_amount`` —— **参考值**。没有快照行时用现场估算
-      补一个，仅用于解释「为什么这家店提成为 0」，**不参与任何金额**。
-    * ``profit_basis_available`` / ``profit_basis_locked`` —— 快照有没有生成 / 锁没锁。
+    口径（2026-12-18 业务拍板）
+    ------------------------
+        店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（**不含人力成本**）
 
-    ⚠️ 以前这里只取 ``is_locked`` 的行，取不到就用现场估算顶替金额；
-    页面于是出现「结算基数（参考）有数、可分配利润也是那个数、但预计提成是 0」
-    的自相矛盾。现在估算只做参考，金额口径唯一。
+    统计页的可分配利润、店铺提成合计、结算预览、工资单全部用这一个值。
+    **实时算** ⇒ 没有快照、没有锁定状态、页面永远有数：
+    运营不用等月结跑批，财务也不再只有「挂了人的店」才有利润数。
+
+    「费用未录入」按 0 计入，但由 ``cost_recorded`` 显式标记 ⇒ 页面提示补录。
     """
-    basis_version = basis_version or await LaborCostPolicyService(
-        db
-    ).get_profit_basis_version(year_month)
-    snapshot_rows = await ProfitBasisService(db).load_current_basis_rows(year_month)
-
+    rows = await ProfitBasisService(db).load_shop_operating_profit_rows(year_month)
     basis_by_shop: Dict[str, Dict[str, Any]] = {}
-    for key, values in snapshot_rows.items():
+    for key, values in rows.items():
         basis_by_shop[key] = {
-            **values,
-            # 金额口径 = 快照金额；参考值暂时与它相同（没有更好的参考）。
-            "profit_basis_reference_amount": float(
-                values.get("profit_basis_amount") or 0
-            ),
-            "profit_basis_available": True,
+            "profit_basis_amount": values["operating_profit_amount"],
+            "orders_profit_amount": values["orders_profit_amount"],
+            "operating_cost_amount": values["operating_cost_amount"],
+            "cost_recorded": values["cost_recorded"],
         }
-
-    service = ProfitBasisService(db)
+    # 当月既没订单也没费用的店：金额口径为 0（页面照样列出来）。
     for shop in shop_list:
         key = _shop_key(shop.get("platform_code"), shop.get("shop_id"))
-        if key in basis_by_shop:
-            continue
-        # 没有快照行 ⇒ 金额口径为 0（本月还没结算），
-        # 只估一个**参考值**给页面解释用，不进任何金额计算。
-        basis = await service.build_profit_basis(
-            year_month=year_month,
-            platform_code=shop["platform_code"],
-            shop_id=shop["shop_id"],
-            basis_version=basis_version,
+        basis_by_shop.setdefault(
+            key,
+            {
+                "profit_basis_amount": 0.0,
+                "orders_profit_amount": 0.0,
+                "operating_cost_amount": 0.0,
+                "cost_recorded": False,
+            },
         )
-        basis_by_shop[key] = {
-            "profit_basis_amount": 0.0,
-            "profit_basis_reference_amount": float(
-                basis.get("profit_basis_amount") or 0
-            ),
-            "orders_profit_amount": float(basis.get("orders_profit_amount") or 0),
-            "a_class_cost_amount": float(basis.get("a_class_cost_amount") or 0),
-            "other_a_class_cost_amount": float(
-                basis.get("other_a_class_cost_amount") or 0
-            ),
-            "pre_commission_labor_cost_amount": float(
-                basis.get("pre_commission_labor_cost_amount") or 0
-            ),
-            "basis_version": str(basis.get("basis_version") or "SETTLEMENT_BASIS_V1"),
-            # 没有快照 ⇒ 成本状态是「本月未结算」，不是估算里的「缺分摊」——
-            # 否则页面会挂一个误导性的红色标签，运营以为问题出在人力分摊。
-            "cost_status": "missing_snapshot",
-            "is_locked": False,
-            "profit_basis_available": False,
-        }
     return basis_by_shop
 
 
@@ -2775,14 +2742,11 @@ async def get_shop_profit_statistics(
             monthly_profit = float(m.get("monthly_profit", 0))
             basis = basis_by_shop.get(key, {})
             profit_basis_amount = float(basis.get("profit_basis_amount", 0))
-            a_class_cost_amount = float(basis.get("a_class_cost_amount", 0))
             orders_profit_amount = float(
                 basis.get("orders_profit_amount", monthly_profit)
             )
-            other_a_class_cost_amount = float(basis.get("other_a_class_cost_amount", 0))
-            pre_commission_labor_cost_amount = float(
-                basis.get("pre_commission_labor_cost_amount", 0)
-            )
+            operating_cost_amount = float(basis.get("operating_cost_amount", 0))
+            cost_recorded = bool(basis.get("cost_recorded"))
             achievement_rate = m.get("achievement_rate")
             # 可分配率缺省口径：没有配置行 = 该店本月不参与提成分配（0）。
             # 必须与实发提成（HRIncomeCalculationService）和前端页面完全一致。
@@ -2815,23 +2779,11 @@ async def get_shop_profit_statistics(
                     "monthly_sales": monthly_sales,
                     "monthly_profit": monthly_profit,
                     "orders_profit_amount": orders_profit_amount,
-                    "a_class_cost_amount": a_class_cost_amount,
-                    "other_a_class_cost_amount": other_a_class_cost_amount,
-                    "pre_commission_labor_cost_amount": pre_commission_labor_cost_amount,
-                    "basis_version": basis.get("basis_version")
-                    or "SETTLEMENT_BASIS_V1",
-                    "cost_status": basis.get("cost_status")
-                    or "missing_labor_allocation",
+                    # 费用管理该店当月成本（不含人力成本）—— 经营利润的另一半
+                    "operating_cost_amount": operating_cost_amount,
+                    # 费用是否已录：False ⇒ 经营利润偏高（成本按 0），提示补录
+                    "cost_recorded": cost_recorded,
                     "profit_basis_amount": profit_basis_amount,
-                    # 参考值：有快照时等于快照金额；没有快照时是现场估算，
-                    # **只用来解释「为什么提成为 0」，不参与任何金额计算**。
-                    "profit_basis_reference_amount": float(
-                        basis.get("profit_basis_reference_amount", 0)
-                    ),
-                    "profit_basis_available": bool(
-                        basis.get("profit_basis_available")
-                    ),
-                    "profit_basis_locked": bool(basis.get("is_locked")),
                     "allocatable_profit_rate": allocatable_rate,
                     "is_allocatable_rate_configured": is_rate_configured,
                     "allocatable_profit_amount": allocatable_profit,
@@ -2866,18 +2818,6 @@ async def get_shop_profit_statistics(
                         estimated_total_commission=estimated_total_commission,
                         has_assignment=ass_count > 0,
                         commission_ratio_sum=ass_ratio_sum,
-                        cost_status=basis.get("cost_status")
-                        or "missing_labor_allocation",
-                        # 快照没生成 = 本月还没结算，必须先说这个，
-                        # 否则运营会照着「利润为 0」去查，永远查不出问题。
-                        profit_basis_available=bool(
-                            basis.get("profit_basis_available")
-                        ),
-                        profit_basis_locked=(
-                            bool(basis.get("is_locked"))
-                            if basis.get("profit_basis_available")
-                            else None
-                        ),
                     ),
                 }
             )

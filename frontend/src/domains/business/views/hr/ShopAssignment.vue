@@ -139,10 +139,10 @@
               <span v-if="row._isFirst">¥{{ formatNumber(row.monthly_profit) }}</span>
             </template>
           </el-table-column>
-          <el-table-column width="170" align="right">
+          <el-table-column width="180" align="right">
             <template #header>
               <el-tooltip :content="PROFIT_BASIS_REFERENCE_HINT" placement="top">
-                <span>结算基数</span>
+                <span>店铺经营利润</span>
               </el-tooltip>
             </template>
             <template #default="{ row }">
@@ -150,47 +150,28 @@
                 <span class="profit-basis-amount">
                   ¥{{ formatNumber(row.profit_basis_amount) }}
                 </span>
-                <el-tooltip :content="profitBasisStateOf(row).text" placement="top">
-                  <el-tag size="small" :type="profitBasisStateOf(row).type">
-                    {{ profitBasisStateOf(row).label }}
+                <el-tooltip :content="COST_NOT_RECORDED_HINT" placement="top">
+                  <el-tag v-if="!row.cost_recorded" size="small" type="warning">
+                    费用未录入
                   </el-tag>
                 </el-tooltip>
-                <span
-                  v-if="!hasProfitBasisSnapshot(row) && row.profit_basis_reference_amount"
-                  class="profit-basis-reference"
-                >
-                  参考 ¥{{ formatNumber(row.profit_basis_reference_amount) }}
-                </span>
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="成本明细" width="180" align="right">
+          <el-table-column label="订单利润 / 店铺费用" width="200" align="right">
             <template #default="{ row }">
               <div v-if="row._isFirst" class="cost-summary-cell">
                 <el-tooltip placement="top" :show-after="150">
                   <template #content>
                     <div class="cost-tooltip">
-                      <div>其他经营成本 ¥{{ formatNumber(row.other_a_class_cost_amount) }}</div>
-                      <div>提成前人力成本 ¥{{ formatNumber(row.pre_commission_labor_cost_amount) }}</div>
-                      <div>A类成本 ¥{{ formatNumber(row.a_class_cost_amount) }}</div>
-                      <div class="cost-tooltip-tags">
-                        <el-tag size="small" type="info">{{ formatBasisVersion(row.basis_version) }}</el-tag>
-                        <el-tag v-if="isLaborAllocationMissing(row)" size="small" type="danger">缺少人力成本分摊</el-tag>
-                      </div>
+                      <div>订单利润 ¥{{ formatNumber(row.orders_profit_amount) }}</div>
+                      <div>店铺费用（不含人力成本）¥{{ formatNumber(row.operating_cost_amount) }}</div>
                     </div>
                   </template>
                   <span class="cost-summary-text">
-                    ¥{{ formatNumber(row.other_a_class_cost_amount) }} / ¥{{ formatNumber(row.pre_commission_labor_cost_amount) }} / ¥{{ formatNumber(row.a_class_cost_amount) }}
+                    ¥{{ formatNumber(row.orders_profit_amount) }} / ¥{{ formatNumber(row.operating_cost_amount) }}
                   </span>
                 </el-tooltip>
-                <el-tag
-                  v-if="isLaborAllocationMissing(row)"
-                  size="small"
-                  type="danger"
-                  class="cost-summary-alert"
-                >
-                  缺分摊
-                </el-tag>
               </div>
             </template>
           </el-table-column>
@@ -381,10 +362,10 @@
           <el-table-column prop="monthly_profit" label="当月利润" width="120" align="right">
             <template #default="{ row }">¥{{ formatNumber(row.monthly_profit) }}</template>
           </el-table-column>
-          <el-table-column width="170" align="right">
+          <el-table-column width="180" align="right">
             <template #header>
               <el-tooltip :content="PROFIT_BASIS_REFERENCE_HINT" placement="top">
-                <span>结算基数</span>
+                <span>店铺经营利润</span>
               </el-tooltip>
             </template>
             <template #default="{ row }">
@@ -392,47 +373,28 @@
                 <span class="profit-basis-amount">
                   ¥{{ formatNumber(row.profit_basis_amount) }}
                 </span>
-                <el-tooltip :content="profitBasisStateOf(row).text" placement="top">
-                  <el-tag size="small" :type="profitBasisStateOf(row).type">
-                    {{ profitBasisStateOf(row).label }}
+                <el-tooltip :content="COST_NOT_RECORDED_HINT" placement="top">
+                  <el-tag v-if="!row.cost_recorded" size="small" type="warning">
+                    费用未录入
                   </el-tag>
                 </el-tooltip>
-                <span
-                  v-if="!hasProfitBasisSnapshot(row) && row.profit_basis_reference_amount"
-                  class="profit-basis-reference"
-                >
-                  参考 ¥{{ formatNumber(row.profit_basis_reference_amount) }}
-                </span>
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="成本明细" width="180" align="right">
+          <el-table-column label="订单利润 / 店铺费用" width="200" align="right">
             <template #default="{ row }">
               <div class="cost-summary-cell">
                 <el-tooltip placement="top" :show-after="150">
                   <template #content>
                     <div class="cost-tooltip">
-                      <div>其他经营成本 ¥{{ formatNumber(row.other_a_class_cost_amount) }}</div>
-                      <div>提成前人力成本 ¥{{ formatNumber(row.pre_commission_labor_cost_amount) }}</div>
-                      <div>A类成本 ¥{{ formatNumber(row.a_class_cost_amount) }}</div>
-                      <div class="cost-tooltip-tags">
-                        <el-tag size="small" type="info">{{ formatBasisVersion(row.basis_version) }}</el-tag>
-                        <el-tag v-if="isLaborAllocationMissing(row)" size="small" type="danger">缺少人力成本分摊</el-tag>
-                      </div>
+                      <div>订单利润 ¥{{ formatNumber(row.orders_profit_amount) }}</div>
+                      <div>店铺费用（不含人力成本）¥{{ formatNumber(row.operating_cost_amount) }}</div>
                     </div>
                   </template>
                   <span class="cost-summary-text">
-                    ¥{{ formatNumber(row.other_a_class_cost_amount) }} / ¥{{ formatNumber(row.pre_commission_labor_cost_amount) }} / ¥{{ formatNumber(row.a_class_cost_amount) }}
+                    ¥{{ formatNumber(row.orders_profit_amount) }} / ¥{{ formatNumber(row.operating_cost_amount) }}
                   </span>
                 </el-tooltip>
-                <el-tag
-                  v-if="isLaborAllocationMissing(row)"
-                  size="small"
-                  type="danger"
-                  class="cost-summary-alert"
-                >
-                  缺分摊
-                </el-tag>
               </div>
             </template>
           </el-table-column>
@@ -734,14 +696,12 @@ import {
   sumCommissionRatio
 } from './shopAssignmentRules'
 import {
+  COST_NOT_RECORDED_HINT,
   describeAllocatableRate,
-  describeProfitBasisState,
   describeShopProfitTag,
   employeeCalculationStatusTag as employeeStatusTag,
-  formatBasisVersion,
   formatCommissionZeroReason,
   formatCoefficient,
-  hasProfitBasisSnapshot,
   PROFIT_BASIS_REFERENCE_HINT
 } from './settlementDisplayRules'
 import { buildShopAccountLookup, decorateShopEntity } from '@/utils/shopDisplay'
@@ -850,24 +810,14 @@ function formatNumber(v) {
   return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function isLaborAllocationMissing(row) {
-  return [
-    'missing_labor_allocation',
-    'pending_labor_allocation',
-    'data_incomplete'
-  ].includes(String(row?.cost_status || '').toLowerCase())
-}
-
-// 口径 / 成本状态一律用后端返回的值，前端不再补默认值：
-// 前端拼一个 basis_version 或 cost_status 只会让页面显示出一个后端并不认可的口径。
+// 经营利润相关字段一律用后端返回的值，前端不再补默认值：
+// 前端自己拼一个不存在的口径或成本状态，只会显示出一个后端并不认可的数。
 function normalizeProfitBasisFields(row = {}) {
   return {
     ...row,
-    other_a_class_cost_amount: row.other_a_class_cost_amount ?? 0,
-    pre_commission_labor_cost_amount: row.pre_commission_labor_cost_amount ?? 0,
-    a_class_cost_amount: row.a_class_cost_amount ?? 0,
-    basis_version: row.basis_version ?? '',
-    cost_status: row.cost_status ?? ''
+    orders_profit_amount: row.orders_profit_amount ?? 0,
+    operating_cost_amount: row.operating_cost_amount ?? 0,
+    cost_recorded: Boolean(row.cost_recorded)
   }
 }
 
@@ -1006,11 +956,6 @@ function personTooltipOf(row) {
   const name = person.employee_name || person.employee_code || '（未命名）'
   const position = positionNameOf(person.employee_code)
   return `${name}（${person.employee_code || '无工号'} / ${position}）· 共同承接店铺目标`
-}
-
-// 结算基数快照状态（已锁定 / 未锁定 / 未结算）。
-function profitBasisStateOf(row) {
-  return describeProfitBasisState(row?._shop || row)
 }
 
 function resetForm() {
@@ -1543,19 +1488,13 @@ async function loadConfigData() {
         saving: false,
         monthly_sales: 0,
         monthly_profit: 0,
+        // 店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）。
         profit_basis_amount: 0,
-        // 参考值：没有结算快照时的现场估算，只用于解释，不参与金额。
-        profit_basis_reference_amount: null,
-        // 快照状态：有没有生成 / 有没有锁定。
-        profit_basis_available: false,
-        profit_basis_locked: false,
+        orders_profit_amount: 0,
+        operating_cost_amount: 0,
+        // 费用是否已录：false ⇒ 成本按 0 计算，经营利润偏高，页面提示补录。
+        cost_recorded: false,
         allocatable_profit_amount: null,
-        other_a_class_cost_amount: 0,
-        pre_commission_labor_cost_amount: 0,
-        a_class_cost_amount: 0,
-        // 口径 / 成本状态一律来自后端，前端不补默认值。
-        basis_version: '',
-        cost_status: '',
         achievement_rate: null
       }
     }
@@ -1565,15 +1504,10 @@ async function loadConfigData() {
         byShop[key].monthly_sales = st.monthly_sales ?? 0
         byShop[key].monthly_profit = st.monthly_profit ?? 0
         byShop[key].profit_basis_amount = st.profit_basis_amount ?? 0
-        byShop[key].profit_basis_reference_amount = st.profit_basis_reference_amount ?? null
-        byShop[key].profit_basis_available = Boolean(st.profit_basis_available)
-        byShop[key].profit_basis_locked = Boolean(st.profit_basis_locked)
+        byShop[key].orders_profit_amount = st.orders_profit_amount ?? 0
+        byShop[key].operating_cost_amount = st.operating_cost_amount ?? 0
+        byShop[key].cost_recorded = Boolean(st.cost_recorded)
         byShop[key].allocatable_profit_amount = st.allocatable_profit_amount ?? null
-        byShop[key].other_a_class_cost_amount = st.other_a_class_cost_amount ?? 0
-        byShop[key].pre_commission_labor_cost_amount = st.pre_commission_labor_cost_amount ?? 0
-        byShop[key].a_class_cost_amount = st.a_class_cost_amount ?? 0
-        byShop[key].basis_version = st.basis_version ?? ''
-        byShop[key].cost_status = st.cost_status ?? ''
         byShop[key].achievement_rate = st.achievement_rate
         if (st.is_allocatable_rate_configured !== undefined && st.is_allocatable_rate_configured !== null) {
           byShop[key].is_allocatable_rate_configured = Boolean(st.is_allocatable_rate_configured)
@@ -1619,15 +1553,10 @@ async function loadConfigData() {
           monthly_sales: 0,
           monthly_profit: 0,
           profit_basis_amount: 0,
-          profit_basis_reference_amount: null,
-          profit_basis_available: false,
-          profit_basis_locked: false,
+          orders_profit_amount: 0,
+          operating_cost_amount: 0,
+          cost_recorded: false,
           allocatable_profit_amount: null,
-          other_a_class_cost_amount: 0,
-          pre_commission_labor_cost_amount: 0,
-          a_class_cost_amount: 0,
-          basis_version: '',
-          cost_status: '',
           achievement_rate: null
         }
         byShop[key]._backend_allocatable_profit_rate = 0
@@ -1910,14 +1839,6 @@ onMounted(async () => {
 .profit-basis-amount {
   flex: 0 0 auto;
 }
-.profit-basis-reference {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #909399;
-  font-size: 12px;
-}
 /* 「+ 添加人员」入口放在固定左侧的店铺列，缩进对齐店铺名 */
 .add-person-button {
   margin-left: 4px;
@@ -1956,8 +1877,8 @@ onMounted(async () => {
  * 成本明细摘要（2026-11-28 密度改造）
  * -----------------------------------
  * 原来这一列是「3 行金额 + 2 个标签」，行高被撑到 ~110px。
- * 现在：单元格内只留**一行**摘要（三个金额用 / 分隔），完整明细进 tooltip；
- * 「缺少人力成本分摊」的红色警示在摘要行里仍可见（缩成「缺分摊」），
+ * 现在：单元格内只留**一行**摘要（两个金额用 / 分隔），完整明细进 tooltip；
+ * 「费用未录入」在「店铺经营利润」那一列单独标记（缩成一个小标签），
  * tooltip 里给出完整文案。
  */
 .cost-summary-cell {
@@ -1977,21 +1898,12 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 
-.cost-summary-alert {
-  flex: 0 0 auto;
-}
-
 .cost-tooltip {
   white-space: nowrap;
   line-height: 1.7;
   font-size: 12px;
 }
 
-.cost-tooltip-tags {
-  display: flex;
-  gap: 4px;
-  margin-top: 4px;
-}
 .dialog-shop-secondary {
   margin-top: 4px;
 }

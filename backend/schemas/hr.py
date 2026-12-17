@@ -1218,7 +1218,8 @@ class CommissionEstimateRowResponse(BaseModel):
     commission_ratio: float = 0.0
     allocatable_profit_amount: float = 0.0
     estimated_commission: float = 0.0
-    cost_status: str = ""
+    # 费用管理该店当月成本是否已录。False ⇒ 成本按 0 计算，经营利润偏高。
+    cost_recorded: bool = False
     commission_zero_reason: Optional[str] = None
 
 

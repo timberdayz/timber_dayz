@@ -29,14 +29,17 @@ test('EmployeeSalary displays the system-wide fixed profit basis policy as a bus
   assert.equal(salarySource.includes("basis_version: 'A_PRE_COMMISSION_LABOR_V2'"), false)
 })
 
-test('ShopAssignment displays the cost breakdown and missing allocation warning', () => {
+test('ShopAssignment displays the cost breakdown and the missing-cost marker', () => {
   // 列标题不再叫「V2成本明细」：系统只有一套结算口径，
   // 页面上不该再出现 V1 / V2 这种过渡期命名。
-  for (const label of ['其他经营成本', '提成前人力成本', 'A类成本', '成本明细']) {
+  for (const label of ['订单利润', '店铺费用（不含人力成本）', '订单利润 / 店铺费用']) {
     assert.match(assignmentSource, new RegExp(label))
   }
-  assert.match(assignmentSource, /pre_commission_labor_cost_amount/)
-  assert.match(assignmentSource, /cost_status/)
-  assert.match(assignmentSource, /缺少.*人力成本分摊|人力成本分摊.*缺失/)
+  assert.match(assignmentSource, /operating_cost_amount/)
+  assert.match(assignmentSource, /cost_recorded/)
+  assert.match(assignmentSource, /费用未录入/)
   assert.doesNotMatch(assignmentSource, /V2成本明细/)
+  // 旧口径字段不得再出现在页面上
+  assert.doesNotMatch(assignmentSource, /pre_commission_labor_cost_amount/)
+  assert.doesNotMatch(assignmentSource, /cost_status/)
 })

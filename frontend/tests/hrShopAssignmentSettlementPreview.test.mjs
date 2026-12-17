@@ -12,10 +12,6 @@ import {
   resolveEstimatedCommission,
   summarizeEmployeeCommissions
 } from '../src/domains/business/views/hr/shopAssignmentRules.js'
-import {
-  describeProfitBasisState,
-  hasProfitBasisSnapshot
-} from '../src/domains/business/views/hr/settlementDisplayRules.js'
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const rulesSource = readFileSync(
@@ -216,7 +212,9 @@ test('店铺归属页消费后端结算预览与后端试算，不再前端拼�
   assert.match(shopAssignmentSource, /api\.postHrCommissionSettlementEstimate\(/)
   assert.equal(shopAssignmentSource.includes('A_PRE_COMMISSION_LABOR_V2'), false)
   assert.equal(shopAssignmentSource.includes("cost_status: 'missing_labor_allocation'"), false)
-  assert.match(shopAssignmentSource, /formatBasisVersion\(row\.basis_version\)/)
+  // 金额口径 = 店铺经营利润（订单利润 − 店铺费用，不含人力成本）
+  assert.match(shopAssignmentSource, /operating_cost_amount/)
+  assert.match(shopAssignmentSource, /cost_recorded/)
   // 零提成原因要能显示出来
   assert.match(shopAssignmentSource, /commission_zero_reason/)
 })
@@ -232,27 +230,14 @@ test('页面不再并列展示「未含结算系数」的两套口径', () => {
   assert.match(shopAssignmentSource, /预计提成（实发口径）/)
 })
 
-test('结算基数快照的三种状态分得清清楚楚', () => {
-  // 本月还没生成快照 ⇒ 提成无从谈起，页面必须先说这个
-  const missing = describeProfitBasisState({ profit_basis_available: false })
-  assert.equal(missing.label, '未结算')
-  assert.match(missing.text, /尚未生成利润基数快照/)
-
-  // 生成了但没锁定 ⇒ 金额是预估
-  const unlocked = describeProfitBasisState({
-    profit_basis_available: true,
-    profit_basis_locked: false
-  })
-  assert.equal(unlocked.label, '未锁定')
-  assert.match(unlocked.text, /尚未锁定/)
-
-  // 已锁定 ⇒ 金额已定稿
-  const locked = describeProfitBasisState({
-    profit_basis_available: true,
-    profit_basis_locked: true
-  })
-  assert.equal(locked.label, '已锁定')
-
-  assert.equal(hasProfitBasisSnapshot({ profit_basis_available: true }), true)
-  assert.equal(hasProfitBasisSnapshot({ profit_basis_available: false }), false)
+test('页面只保留「费用未录入」这一个状态标记', () => {
+  // 2026-12-18 起：金额口径实时算，没有快照也没有锁定状态，
+  // 页面唯一的提示是「该店费用没录，请补录」。
+  assert.match(shopAssignmentSource, /费用未录入/)
+  assert.match(shopAssignmentSource, /COST_NOT_RECORDED_HINT/)
+  // 旧的三态与参考值不得复活
+  assert.equal(shopAssignmentSource.includes('describeProfitBasisState'), false)
+  assert.equal(shopAssignmentSource.includes('hasProfitBasisSnapshot'), false)
+  assert.equal(shopAssignmentSource.includes('profit_basis_reference_amount'), false)
+  assert.equal(shopAssignmentSource.includes('缺少人力成本分摊'), false)
 })

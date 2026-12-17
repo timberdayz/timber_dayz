@@ -49,10 +49,14 @@ class LaborCostPolicyService:
     # ------------------------------------------------------------------
 
     #: 计入成本基数的成本项
-    #: （其他经营成本 + 提成前人力成本）
+    #:
+    #: ⚠️ 2026-12-18 起**只剩店铺经营成本**：底薪、提成、绩效工资是
+    #: **人的成本**，一律不进店（见 ADR-2026-12-18）。
+    #: 以前这里还有「提成前人力成本」，它把没有店铺归属的人的底薪
+    #: 摊进各店，直接把薄利店压成亏损、提成归零（2026-11 实测：
+    #: 利润 626.25 → −8,114.93）。
     INCLUDED_COST_FIELDS = (
         "other_a_class_cost_amount",
-        "pre_commission_labor_cost_amount",
     )
 
     #: **不**计入成本基数的成本项
@@ -69,24 +73,28 @@ class LaborCostPolicyService:
     )
 
     #: 无归属人力成本（总部 / 仓库 / 客服等没有店铺归属的员工）
-    #: **必须**落到各店头上 —— 否则这笔钱既不消失也不归属任何人，
-    #: 等于让所有店的利润虚高、提成虚高。
-    #: 分摊权重用「各店直接人力成本占比」，与结算口径同源、可复算。
-    SHARED_LABOR_ALLOCATION_ENABLED = True
+    #: **不再摊进各店**（2026-12-18 起）。
+    #:
+    #: 以前这里会把公司池按「各店直接人力成本占比」二次分摊进各店，
+    #: 理由是「这笔钱既不消失也不归属任何人，会让利润与提成虚高」。
+    #: 新口径下这个前提不成立：**人的成本是公司级的**，
+    #: 由「当月总成本」（费用 + 底薪 + 提成 + 绩效工资）单列，
+    #: 不必再摊到每一家店头上。
+    SHARED_LABOR_ALLOCATION_ENABLED = False
 
     @classmethod
     def describe_cost_basis_rules(cls) -> dict:
         """成本基数的口径说明（业务语言，供文档 / 接口引用）。"""
         return {
             "basis_version": cls.CURRENT_BASIS_VERSION,
-            "formula": "利润基数 = 订单利润 − 其他经营成本 − 提成前人力成本",
+            "formula": "店铺经营利润 = 订单利润 − 费用管理该店当月成本（不含人力成本）",
             "included_cost_fields": list(cls.INCLUDED_COST_FIELDS),
             "excluded_cost_fields": list(cls.EXCLUDED_COST_FIELDS),
             "shared_labor_allocation_enabled": cls.SHARED_LABOR_ALLOCATION_ENABLED,
             "notes": [
                 "绩效工资与提成本身不计入成本基数：提成基数是『提成前利润』。",
-                "无归属人力成本按各店直接人力成本占比二次分摊进各店，"
-                "避免这笔钱凭空消失导致利润与提成虚高。",
+                "底薪、提成、绩效工资一律不进店：它们是人的成本，走公司级的"
+                "『当月总成本』单列，不摊进任何一家店。",
             ],
         }
 

@@ -1,22 +1,26 @@
-"""利润基数**单一口径**守护（批次 4）。
+"""利润基数**单一口径**守护。
 
 背景（ADR-2026-11-21）：口径归一之后，系统里**只应存在一个**利润基数口径版本
 ``SETTLEMENT_BASIS_V1``。历史口径版本（``A_ONLY_V1`` /
 ``A_PRE_COMMISSION_LABOR_V2``）由迁移 ``20261243`` 删除。
 
-本守护守三件事：
+口径再收敛（2026-12-18 业务拍板）：金额口径不再读快照行，而是**实时算**::
+
+    店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）
+
+``finance.shop_profit_basis`` 退化为**留痕归档**（月结写一行，不参与任何金额计算）。
+
+本守护守四件事：
 
 1. **判定唯一**：「什么是历史口径」只有一个判定处
    （``LaborCostPolicyService.is_legacy_basis_version``），
    且它必须认出**全部**历史版本 —— 不是只有 ``A_ONLY_V1``。
-2. **读取时跳过**：所有读利润基数的地方都必须跳过历史口径行，
+2. **读取时跳过**：还读快照行的读方必须跳过历史口径行，
    否则同一个月的看板会同时出现两套口径的数字。
-3. **迁移必须删干净**：删除 legacy 行的迁移存在，且覆盖全部历史版本。
-
-⚠️ 这里刻意**不改** ``is_legacy_a_only_basis_version`` 的语义：
-它判的是**成本构成**（只有 ``A_ONLY_V1`` 是「仅 A 类成本」，
-``A_PRE_COMMISSION_LABOR_V2`` 的成本构成与现行口径一致），
-按「重建快照用哪种成本构成」用它才是对的。
+3. **金额口径单一读法**：参与「挂店的人能拿多少提成」这条链路的消费方，
+   必须走 ``ProfitBasisService.load_shop_operating_profit_rows``，
+   不许自己查快照表。
+4. **迁移必须删干净**：删除 legacy 行的迁移存在，且覆盖全部历史版本。
 """
 
 import re
@@ -33,23 +37,29 @@ MIGRATION = (
     REPO_ROOT / "current_migrations/versions/20261243_drop_legacy_profit_basis.py"
 )
 
-#: 读利润基数的服务 / 脚本（必须跳过历史口径行）
+#: 还读快照行的读方（必须跳过历史口径行）
 #:
-#: ⚠️ 2026-12-17：利润基数的**唯一读取器**收敛到
-#: ``ProfitBasisService.load_current_basis_rows``（SSOT）。
-#: 统计接口、结算预览、工资单三处都走它，不再各自查表 ——
-#: 「这家店当月赚多少」只允许有一个读法。
+#: ⚠️ 2026-12-18：金额口径的读取器已收敛到
+#: ``ProfitBasisService.load_shop_operating_profit_rows``（SSOT）。
+#: 这里的两个读方是**留痕快照**的读者（财务结算看板 / 就绪检查脚本），
+#: 不参与提成金额计算，但仍必须跳过历史口径行。
 READERS = [
-    REPO_ROOT / "backend/services/profit_basis_service.py",
     REPO_ROOT / "backend/services/monthly_profit_settlement_service.py",
     REPO_ROOT / "scripts/check_monthly_profit_dashboard_readiness.py",
 ]
 
-#: 消费利润基数的模块（必须走同一个读取器，不自己查表）
+#: 参与「挂店的人能拿多少提成」这条链路的消费方
+#: （金额口径必须走同一个读取器，不自己查快照表）
 CONSUMERS = [
     REPO_ROOT / "backend/services/hr_income_calculation_service.py",
     REPO_ROOT / "backend/domains/business/routers/hr_commission.py",
+    REPO_ROOT / "backend/domains/business/routers/hr_employee.py",
+    REPO_ROOT / "backend/domains/business/routers/performance_management.py",
+    REPO_ROOT / "backend/services/monthly_settlement_service.py",
 ]
+
+#: 金额口径读取器的名字
+READER_NAME = "load_shop_operating_profit_rows"
 
 
 class TestLegacy判定:
@@ -96,7 +106,7 @@ class TestLegacy判定:
 
 
 class Test读取时跳过历史口径:
-    """读利润基数的地方必须跳过历史口径行。"""
+    """读快照行的读方必须跳过历史口径行。"""
 
     @pytest.mark.parametrize("path", READERS, ids=lambda p: p.name)
     def test_reader_skips_legacy_rows(self, path):
@@ -116,17 +126,38 @@ class Test读取时跳过历史口径:
 class Test单一读取器:
     """「这家店当月赚多少」只允许有一个读法（SSOT）。"""
 
+    def test_reader_is_defined_in_profit_basis_service(self):
+        text = (
+            REPO_ROOT / "backend/services/profit_basis_service.py"
+        ).read_text(encoding="utf-8")
+        assert f"def {READER_NAME}" in text, (
+            f"金额口径的读取器 {READER_NAME} 必须定义在 profit_basis_service.py。"
+        )
+
     @pytest.mark.parametrize("path", CONSUMERS, ids=lambda p: p.name)
     def test_consumer_uses_shared_reader(self, path):
         text = path.read_text(encoding="utf-8")
-        assert "load_current_basis_rows" in text, (
+        assert READER_NAME in text, (
             f"{path.name} 没有走统一读取器 —— "
-            "统计页、结算预览、工资单会各自读一遍利润基数，迟早漂移。"
+            "统计页、结算预览、工资单会各自读一遍经营利润，迟早漂移。"
         )
         assert "select(ShopProfitBasis)" not in text, (
-            f"{path.name} 自己查了利润基数表 —— "
-            "必须走 ProfitBasisService.load_current_basis_rows。"
+            f"{path.name} 自己查了利润基数快照表 —— "
+            f"必须走 ProfitBasisService.{READER_NAME}。"
         )
+
+    def test_old_snapshot_reader_does_not_come_back(self):
+        """旧的快照读取器不得复活。
+
+        以前「这家店赚多少」有两套读法（快照金额 + 现场估算），
+        于是出现「参考值有数、提成却是 0」的自相矛盾。
+        """
+        offenders = []
+        for folder in ("backend/services", "backend/domains"):
+            for path in (REPO_ROOT / folder).rglob("*.py"):
+                if "load_current_basis_rows" in path.read_text(encoding="utf-8"):
+                    offenders.append(str(path.relative_to(REPO_ROOT)))
+        assert not offenders, f"旧快照读取器被重新引入：{offenders}"
 
 
 class Test迁移删除历史口径:
