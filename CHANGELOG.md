@@ -120,6 +120,77 @@
 - 月结 Runbook：§2.1 改「店铺经营利润口径」、新增 §2.2「公司利润与当月总成本」、
   §2.3 加「两条链路尚未合并」警示、§2.4.1 改排查顺序，新增 §17.4 / §17.5 签字记录与跨期对比提示。
 
+### 九、生产发版与验收（2026-12-18 实测）
+
+**发版链**：提交 `8e9431bd`（含 VERSION 升版）+ `79cbf7f0`（门禁结论）⇒ annotated tag `v7.48.0`
+⇒ 推 GitHub 触发部署 + 推 CNB 镜像（双镜像 tag 对象同为 `582996a7`）
+⇒ `sync_main_mirrors.ps1 -Sync`（双镜像 main 同为 `79cbf7f0`）。
+
+**流水线 run `50108009438` 全绿**：`Build and Push Images (Release Tag)` ✓ 8m48s、
+`Deploy to Production (Tag Release)` ✓ 4m51s。
+
+**容器与健康**
+
+| 项 | 实测 |
+|---|---|
+| 容器 | 7 个全 healthy，应用容器镜像全 `v7.48.0`（`backend` / `frontend` / `celery_worker` / `celery_beat`） |
+| 内网 `/api/healthz/ready` | `ready` / **v7.48.0** / database=connected / dashboard=ready |
+| 公网 `https://www.xihong.site/api/healthz/ready` | HTTP 200 / **v7.48.0** |
+| celery | worker（4 进程，concurrency=2）+ beat 均在跑 |
+| 视图重建 | `rebuild_views_20261218_011239.log`：**成功 35 个，失败 0 个**，自愈重建物化视图 1 个 |
+
+**产物确实含本批代码**
+
+- 后端：`profit_basis_service.py` 有 `load_shop_operating_profit_rows`、`cost_recorded`；
+  `monthly_cost_summary_service.py` 文件存在。
+- 前端：`assets/js/ShopAssignment-206d8990.js`、`assets/js/BusinessOverview-174a0dbf.js`、
+  `assets/js/settlementDisplayRules-c0412558.js` 均含「店铺经营利润 / 当月总成本 / 费用未录入」。
+
+**新口径在生产只读跑通（容器内直调 SSOT 服务，无写入）**
+
+```
+2026-11: orders_profit 38,822.50 − expense 21,301.71 = operating_profit 17,520.79
+         base_salary 16,507.00 + commission 0 + performance_salary 0
+         total_cost 37,808.71   company_profit 1,013.79
+         identity_delta 0.0     identity_ok true          ← 恒等式当场自检通过
+```
+
+**与旧快照逐分精确对账（这是本批最有说服力的一条）**
+
+| 店 | 新口径经营利润 | 旧快照 `profit_basis_amount` | 差额 = 旧的人力成本 |
+|---|---|---|---|
+| `tiktok_my_dawie_mall_local` | **+138.57** | −8,114.93 | 8,253.50 |
+| `tiktok_my_flora_mall_local` | **+94.93** | −8,158.57 | 8,253.50 |
+
+`138.57 − 8,253.50 = −8,114.93` ✔ `94.93 − 8,253.50 = −8,158.57` ✔
+⇒ 新旧口径**只差那一笔本就不该进店的人力成本**，其余部分逐分吻合。
+
+⇒ **文鹏（EMP260011）两店 2026-11 预计提成由旧口径 `0.00` 变为 `41.57 + 28.48 ≈ 70.05`**
+（可分配率 100% × 提成比 0.3；`flora` 店 11 月费用未录入，按 0 计）。
+
+**零数据写入复核（只读 SQL：行数 + 内容指纹 md5，部署前后逐项一致）**
+
+| 表 | 行数 | md5（部署前 = 部署后） |
+|---|---|---|
+| `finance.shop_profit_basis` | 3 | `c08623f55def921af447e4614afc504e` |
+| `finance.employee_labor_cost_allocations` | 8 | `6816ff718be3588541cea0319d113c31` |
+| `a_class.employee_shop_assignments` | 2 | `7a837d3e117197d0a9c3b75bc80c95f4` |
+| `a_class.shop_commission_config` | 2 | `995a378656a6deebeb57abf42f608fd0` |
+| `a_class.operating_costs` | 227 | `bbc158bb013cec200c8b6f368b5c0eb2` |
+
+**nginx 5xx**：全量访问日志**仅 2 笔 5xx**，都在 **12:51Z（v7.47.0 部署窗口）**
+（`POST /api/hr/payroll-records/2026-11/refresh-all`）；**本次部署（17:15Z）之后 0 笔**。
+
+**⚠️ 既有缺陷（非本批引入，未修，需单独立项）**
+
+`POST /api/hr/payroll-records/{ym}/refresh-all` 在生产**长期 500** —— 历史访问日志里
+2026-08 / 2026-10 / 2026-11 都出现过。已排除月锁（2026-11 工资单 7 条全是 `draft`、锁定数 0）。
+最可能的阻塞点正是本批删掉的 `_require_complete_profit_basis` 守卫（旧快照 shopee 行的
+`cost_status = missing_labor_allocation` 正是它的触发条件；新代码已删除该守卫，
+并有守护 `test_missing_labor_allocation_guard_is_removed`）。
+旧容器 stdout 在本次部署时被轮转 ⇒ **根因未能坐实**；且该端点会写生产工资单 ⇒
+本批「零生产数据写入」承诺下**未调用验证**。⇒ 记账到下一批。
+
 ## [v7.47.0] - 2026-12-17 - 人员店铺归属三层修复：结算基数口径收敛 + 人员列姓名可读 + 统计缓存失效
 
 > **无数据库迁移、无生产数据写入**：本批全部是读路径与展示层的口径收敛。

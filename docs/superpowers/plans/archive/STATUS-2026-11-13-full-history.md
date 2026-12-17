@@ -2419,3 +2419,59 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
   - **零数据写入复核（只读 SQL）**：`finance.shop_profit_basis` 仍 1 行（2026-11 shopee 5,946.38 未锁定）、
     `employee_labor_cost_allocations` 仍 0 行、`a_class.employee_shop_assignments` 仍 2 行（EMP260011
     两条 tiktok 归属、比例 0.3、active）、`a_class.shop_commission_config` 仍 2 行。
+
+## 最新发布：v7.48.0（2026-12-18）
+
+- **店铺经营利润与当月总成本口径收敛：人力成本不再摊进店**
+  - **现象**（生产 2026-11 只读核查）：两家 tiktok 薄利店被「提成前人力成本 8,253.50」压成亏损 ⇒ 提成归零；
+    `8,253.50 = 文鹏直接分摊 1,000 + 公司池 14,507 × (1,000/2,000)`，公司池是 **6 个没有店铺归属的员工**的底薪。
+  - **根因**（不是 bug，是三个概念被混在一起）：① **人的成本摊进了店的成本**；② **「这家店赚多少」有三套读法**
+    （快照金额 / 现场估算参考值 / 锁定状态）⇒「参考值有数、提成却是 0」；③ **概览与结算链路各算一遍人力成本**。
+  - **口径**（2026-12-18 业务拍板）：`店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）`；
+    `当月总成本 = 费用+底薪+提成+绩效工资`；`公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资`；
+    恒等式 `Σ订单利润 − 当月总成本 = 公司利润`。
+  - **落地**：金额口径**实时算**（唯一读取器 `ProfitBasisService.load_shop_operating_profit_rows`，守护
+    `test_profit_basis_single_version.py::Test单一读取器`）；新增 SSOT 服务 `MonthlyCostSummaryService`
+    （当月总成本 + 恒等式当场自检，容差 0.01）；删除快照读取器 / 参考值 / 三态 / 公司池二次分摊 / 底薪摊入 /
+    「缺分摊 ⇒ 不许结算」守卫 / 月结两轮迭代；`finance.shop_profit_basis` 降为**月结留痕**，不参与任何金额计算。
+  - **展示层**：概览「预估费用」→「**当月总成本**」、「预估结算利润基数」→「**公司利润**」，成本明细块改 4 项新拆分
+    （店铺费用 / 底薪 / 提成 / 绩效工资）；归属页「结算基数」→「**店铺经营利润**」，去三态与参考值，
+    加「**费用未录入**」标记（按 0 计算但显式标记，**不是**提成为 0 的原因）。
+  - **验证**：pytest backend/tests 全量 **6559 passed / 1 failed / 8 skipped**（唯一失败
+    `test_hr_performance_management_view_exposes_adjustment_panel` 为**改动前既有红灯**，已用 `git show HEAD:`
+    核对该前端文件与本批逐字节相同，按上线前规则不越界修）；前端 node 测试 **696 全通过**；
+    `npx vite build` 通过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致；ruff 全过。
+  - **本地发版门禁**：`verify_release_local.py --skip-build` 功能步骤全过 ⇒ exit 0；⚠️ 本机镜像构建一步失败
+    （`pip` 解析 `uvicorn==0.54.0` 报 `from versions: none` = 本机索引抖动；**本批未动任何 lock/Dockerfile**，
+    同一 lock 已在 v7.44.0–v7.47.0 的 CI 构建中通过）⇒ 镜像构建以 CI 为准。
+  - **发版链**：提交 `8e9431bd`（含 VERSION 升版）+ `79cbf7f0`（门禁结论）⇒ annotated tag `v7.48.0`
+    ⇒ 推 GitHub 触发部署 + 推 CNB 镜像（双镜像 tag 对象同为 `582996a7`）⇒ `sync_main_mirrors.ps1 -Sync`
+    （双镜像 main 同为 `79cbf7f0`）。
+  - **生产已发版并验收（2026-12-18 实测）**：run `50108009438` 全绿（Build and Push Images ✓ 8m48s /
+    Deploy to Production (Tag Release) ✓ 4m51s）；7 容器全 healthy、应用容器镜像全 **v7.48.0**、
+    内外网 `/api/healthz/ready` = ready / **v7.48.0** / database=connected / dashboard=ready；
+    celery worker + beat 均在跑；视图重建 **35 成功 0 失败**（自愈重建物化视图 1 个）；
+    产物含本批代码（后端 `load_shop_operating_profit_rows` / `cost_recorded` /
+    `monthly_cost_summary_service.py`；前端 `ShopAssignment-206d8990.js`、
+    `BusinessOverview-174a0dbf.js`、`settlementDisplayRules-c0412558.js`）。
+  - **新口径在生产只读跑通**（容器内直调 SSOT 服务，无写入）：2026-11 订单利润 38,822.50 − 费用 21,301.71 =
+    经营利润 17,520.79；总成本 37,808.71；公司利润 1,013.79；**identity_delta 0.0 / identity_ok true**。
+  - **与旧快照逐分精确对账**：`tiktok_my_dawie_mall_local` 新口径 +138.57 vs 旧快照 −8,114.93；
+    `tiktok_my_flora_mall_local` 新口径 +94.93 vs 旧快照 −8,158.57 ⇒ 新旧**只差那一笔不该进店的人力成本 8,253.50**。
+    ⇒ **文鹏（EMP260011）两店 2026-11 预计提成由 0.00 变为 41.57 + 28.48 ≈ 70.05**（可分配率 100% × 提成比 0.3）。
+  - **零数据写入复核（只读 SQL，行数 + 内容指纹 md5 部署前后逐项一致）**：
+    `finance.shop_profit_basis` 3 行（`c08623f5…`）、`finance.employee_labor_cost_allocations` 8 行（`6816ff71…`）、
+    `a_class.employee_shop_assignments` 2 行（`7a837d3e…`）、`a_class.shop_commission_config` 2 行（`995a3786…`）、
+    `a_class.operating_costs` 227 行（`bbc158bb…`）—— **全部与部署前基线逐字节相同**。
+  - **nginx 5xx**：全量访问日志仅 2 笔 5xx，都在 **12:51Z（v7.47.0 部署窗口）**；
+    **本次部署（17:15Z）之后 0 笔**。
+  - **⚠️ 既有缺陷（非本批引入，未修，需单独立项）**：`POST /api/hr/payroll-records/{ym}/refresh-all`
+    在生产长期 500（历史访问日志里 2026-08 / 2026-10 / 2026-11 均出现过）；已排除月锁
+    （2026-11 工资单 7 条全是 draft、锁定数 0）。最可能的阻塞点正是本批删掉的
+    `_require_complete_profit_basis` 守卫（旧快照 shopee 行 `cost_status=missing_labor_allocation`
+    正是它的触发条件；新代码已删除该守卫，并有守护 `test_missing_labor_allocation_guard_is_removed`）。
+    旧容器 stdout 在部署时被轮转 ⇒ **根因未能坐实**；且该端点会写生产工资单 ⇒ 零写入承诺下未调用验证。
+  - **⚠️ 跨月不可直接比较**：2026-12 之前的「利润基数」含底薪摊入；补录费用后必须重算该月。
+  - **⚠️ V2 债**：财务结算看板（`/financial-management`）仍是「快照 + 分摊表」旧口径，与结算链路**尚未合并**，
+    两条链路的数不要互相引用；`finance.employee_labor_cost_allocations` 保留写入（留痕），不再进金额。
+  - **无迁移、无生产数据写入**；回滚 = revert 本批提交，或重新部署上一个 tag（v7.47.0）。
