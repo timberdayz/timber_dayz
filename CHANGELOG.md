@@ -1,4 +1,102 @@
 # Changelog - 西虹 ERP 系统
+## [v7.47.0] - 2026-12-17 - 人员店铺归属三层修复：结算基数口径收敛 + 人员列姓名可读 + 统计缓存失效
+
+> **无数据库迁移、无生产数据写入**：本批全部是读路径与展示层的口径收敛。
+> **页面数字会变（有意为之）**：未结算月份的「结算基数」由估算参考值改为 `¥0.00` +「未结算」标签，
+> 参考值挪到旁边小字；「可分配利润」与「预计提成」同时归零并说明原因。
+> 回滚 = revert 本批两个提交（`30b48ecb` / `06a8749e`）或重新部署上一个 tag（v7.46.0）。
+
+### 一、现象：归属页「人员」列不显示名字，「预计提成（实发口径）」无数据
+
+生产只读核查（2026-11）确认：
+
+- `EMP260011`（文鹏）在 `tiktok_my_dawie_mall_local` / `tiktok_my_flora_mall_local` 有 **2 条 active 归属**，
+  提成比均为 0.3；`a_class.shop_commission_config` 两店可分配率均为 100% ⇒ **归属数据是对的**。
+- `finance.shop_profit_basis` 在 2026-11 **只有 1 行**（shopee，未锁定，缺人力分摊），
+  两家 tiktok 店**一条快照都没有**；`finance.employee_labor_cost_allocations` **整表 0 行**；
+  11 月无月结记录 ⇒ 11 月未做人力成本分摊 ⇒ 提成必然为 0。
+
+⇒ 页面表现是「人不见了 + 钱是 0」，但库里数据一条没少。
+
+### 二、根因不是一个，是三个（互相独立，本批一起改）
+
+1. **展示层**：`.person-cell-name` 没有最小宽度，而「共担目标」「未设岗位」两个标签都是
+   `flex: 0 0 auto`（不可压缩）⇒ 在 180px 的列里把姓名挤成 **0 宽**后裁掉。
+   **数据是对的，只是看不见。**
+2. **口径层（自相矛盾）**：同一行里「结算基数（参考）」有数、「可分配利润」也是那个数，
+   但「预计提成」是 0 —— 因为统计接口把**现场估算**当成金额，而真正决定实发提成的
+   **结算快照行并不存在**。同一个「利润基数」有三种读法（统计接口 / 结算预览 / 现场估算）。
+3. **缓存层**：保存可分配率、增删改归属之后，`hr_shop_profit_statistics` 的缓存**不失效**
+   ⇒ 运营刚把可分配率从 0 改成 100%，页面「可分配利润」仍是旧值 ⇒ 看起来像「配了没用」。
+
+### 三、这次做了什么
+
+**（一）口径收敛：利润基数的读法收敛为一处**
+
+- 新增**唯一读取器** `ProfitBasisService.load_current_basis_rows(year_month)`；
+  统计接口、结算预览、工资单三处全部改为调用它。
+  守护 `backend/tests/test_profit_basis_single_version.py::Test单一读取器`
+  禁止任何消费方再自己 `select(ShopProfitBasis)`。
+- **金额口径 = 快照行**；现场估算降级为**参考值** `profit_basis_reference_amount`，
+  **不参与任何金额计算**（页面仍展示，保留对未结算月份的解释力）。
+- 「锁定与否」是**状态**不是开关：未锁定时金额照算（与工资单一致），但页面标明「未锁定 · 金额为预估」。
+- **结算基数三态**：未结算（本月没生成快照）/ 未锁定 / 已锁定，页面显式标注。
+- **零提成原因顺序**：未配可分配率 → 可分配率为 0 → 亏损 → **快照未生成** → 没人负责
+  → 提成比未配 → 利润为 0 → 缺分摊 → 未锁定提醒。
+  快照未生成**排在「利润为 0」之前** —— 没有快照时基数必然是 0，先说「利润为 0」会让运营永远查错方向。
+  唯一出处仍是 `backend/services/commission_reason_service.py`。
+
+**（二）结算预览不再静默丢行**
+
+- 去掉 `INNER JOIN`，改为显式判定有效经营店铺（`enabled` + `business_role`，SQL 与 Python 双判）：
+  归属挂的店若账号停用或不是经营店铺，该行**照常出现**、提成为 0，
+  并写明「该店账号已停用或不是经营店铺」⇒ 不再出现「人不见了」且无任何提示。
+- 代价：预览多一次 ShopAccount 查询（测试 mock 已补该分支）。
+
+**（三）写配置后立刻失效统计缓存**
+
+- 新增 `_invalidate_hr_statistics_cache(http_request, year_month)`，在
+  保存可分配率 / 新增·修改·删除归属 / 批量挂靠 / 复制上月配置 之后调用
+  （各端点新增 `http_request: Request = None`）。
+  缓存是同口径的**旧副本**，不同步失效 = 同一口径同时存在两个版本。
+
+**（四）展示层：人员列姓名必须可见**
+
+- 姓名给 `min-width: 32px`；「共担目标 / 未设岗位」标签收进悬停提示；列宽 180 → 200px。
+- 结算基数列改「**结算基数**」（实发口径）+ 三态标签 + 参考值小字旁注；
+  新增 `describeProfitBasisState` / `hasProfitBasisSnapshot`，前端**只渲染不算钱**。
+
+### 四、验证
+
+- 后端：`pytest backend/tests -k "hr or commission or profit_basis or settlement or payroll"`
+  ⇒ **515 passed / 1 failed**。唯一失败是
+  `test_hr_performance_management_view_exposes_adjustment_panel` —— **改动前既有红灯**
+  （用 `git show HEAD:...PerformanceManagement.vue` 核对确认 HEAD 也缺
+  `openCreateAdjustment` / `adjustmentList`），属绩效管理页 V2 技术债，按上线前规则不越界修。
+- 核心集 86 passed；前端 node 测试 **696 全通过**；`npx vite build` 通过（10.5s）；
+  `scripts/verify_architecture_ssot.py` 4/4 PASS；ruff 全过；根契约清单 29 passed。
+- 新增守护：`backend/tests/test_hr_settlement_preview_visibility.py`（预览可见性 + 缓存失效）。
+
+### 五、口径与决策留档
+
+- ADR：`docs/adr/2026-11-21-commission-and-performance-caliber-layering.md`
+  新增「补充决策（2026-12-17）：利润基数的读法收敛为一处」（背景表 + 8 条决策 + 后果）。
+- Runbook：`docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4 + 新增 §2.4.1
+  「结算基数三态与运营动作」+「预计提成为 0」的排查顺序。
+- 指标词典：`docs/team-skills/sea-metrics-language/references/metrics-dictionary.md`
+  `profit-basis-amount` 与 `commission_amount` 两条同步。
+
+### 六、仍需业务动作（代码只能把话说清楚）
+
+⚠️ **11 月要出数，必须先做业务动作**：完成人力成本分摊 → 生成并锁定利润基数快照 ⇒ 提成金额才会出现。
+本批只保证「页面把话说清楚」，不代替业务补录。
+
+### 七、台账债（不在本批顺手改）
+
+- `CHANGELOG.md` 里 v7.44.0（环比口径归一 + Playwright 基线统一）与 v7.45.0（费用页店铺列可读性）
+  两批的段落仍标「未发布」（那两批只打了 tag，没走发版准备提交）⇒ 属既有台账债，记账到 V2。
+- `VERSION` 曾漂移在 v7.43.0（v7.44~v7.46 未升版）⇒ 本批随 tag 同步升到 **v7.47.0**。
+
 ## [未发布] - 费用管理页店铺列可读性与术语统一（租户 → 主账号）
 
 > 起因：费用管理页截图里大量店铺名显示不全（`ZEWEI_T…`），且把主账号叫成「租户」。

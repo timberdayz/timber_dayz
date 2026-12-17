@@ -39,47 +39,36 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.43.0（2026-12-01）
+## 最新发布：v7.47.0（2026-12-17）
 
-- **订单域 GMV 虚高修复：按「订单身份 + 采集批次」去重**（口径改动，看板金额会降 32.7%）
-  - **根因不是「没去重」，是「去重键错了」**：月度物化视图**本来就有去重**，但键是**内容指纹
-    `data_hash`** ⇒ 只能拦住「内容完全一样」的重复行；同一张订单被再次采集时状态/金额变了
-    ⇒ 指纹也变 ⇒ 拦不住 ⇒ 同一张订单留下 2~3 行 ⇒ 下游按行 `SUM(paid_amount)` 把同一笔成交
-    加了两三遍（**订单数却是准的** —— 它用的是 `COUNT(DISTINCT order_id)`）。
-  - **修在语义层**（不是只改 `mart.shop_month_kpi` 一个视图）：同一个口径混用遍布 **6 个 mart
-    视图** + **6 个 api 模块** + **5 个 Metabase 题目** ⇒ 只修一个看板，其他看板继续虚高。
-  - **以哪一次采集为准 = 最近一次**（平台现状优先）：生产实证 tiktok 233 组重复单里较新一次是
-    `已发货 → 已关闭`、利润由 +7.60 变 −24.00（退款/关闭）⇒ 较新一次才是平台现状。
-  - **采集批次号有现成真源**：云同步把本地 `file_id` 写进 `raw_data` 的
-    `_cloud_sync_source_file_id`（云端 `file_id` 列本身是 NULL，血缘指向本地）
-    ⇒ 批次号 = 采集文件号；云端 8686 行 **100% 覆盖**、10 个批次号 ↔ 10 次采集，一一对应。
-  - **保留「整批行」而不是「每单一行」**：多 SKU 订单的每个 SKU 行都要留着（否则件数/连带率
-    少算）；**没有订单号的行不参与**去重（少算比多算更难发现）；哈希级去重**保留**（拦另一类问题）。
-  - **修复前后（生产只读实测，10–11 月）**：看板 GMV 577,609.08 → **388,770.63**
-    （shopee 465,665.41 → 335,153.17；tiktok 111,943.67 → 53,617.46；**−32.7%**）；
-    **订单数 5,540 一个没变**（没丢订单，只是同一笔成交不再加两遍）；件数 9,358 → 6,306。
-  - ⚠️ **更正旧文档里的「去重真值」**：`2026-12-01-orders-gmv-duplication-root-cause.md` §7.3
-    写的 L2（shopee 305,474.39）是「每单任取一行」算的 ⇒ 会取到**订单级金额被置空的行**
-    ⇒ 低估约 8%；本轮口径下的真值 = **388,770.63**。
-  - **落地三处资产**（批次口径表达式逐字一致，有守护）：`sql/semantic/orders_atomic.sql`、
-    `sql/semantic/orders_monthly_atomic_mv.sql`、`sql/metabase_models/orders_model.sql`；
-    守护 `backend/tests/data_pipeline/test_orders_order_level_dedup.py`（6 例同步用例，已进 CI 根契约清单）。
-  - **本地可执行验证**：合成数据 + 仓库里的**真实资产**在事务内建视图跑断言
-    （同一订单只留最近一次、多 SKU 两行都在、无订单号行保留）→ 事务回滚，本地库无残留。
-  - **Oct–11 月已重新采集（2026-12-01 15:10 完成）**：采集任务 706 产出 2 个文件；入库后两个平台
-    **各只有一个批次**（shopee 4,963 行 / 4,757 单；tiktok 815 行 / 783 单）。采集坑两处：
-    payload 缺 `sub_domains` 会报 4202（解析器去找没有 stable 版本的 `miaoshou/orders_export`）；
-    妙手登录图形验证码要截图识别后经 `POST /tasks/{uuid}/resume` 回填。
-  - **重采后的最终数（本地与生产逐位一致）**：shopee **335,153.17** / tiktok **53,636.29** /
-    合计 **388,789.46**（订单 5,540、件数 6,306 均未变）；tiktok 比修复后的 53,617.46 多 18.83
-    ⇒ 同一批 783 单的**最新状态**（此前用的是 11-14 那次采集）。
-  - **生产验收（SSH 只读核验 15:21）**：12 个月链对象齐全；月度 MV 与 atomic 视图**都含**新去重口径；
-    `mart.shop_month_kpi` = `mart.platform_month_kpi` = `api.business_overview_kpi_module` 三处一致；
-    7 容器 healthy、镜像与 `/healthz/ready` 均 v7.43.0；新采集已同步上云（云端 B 类 shopee 7,001 /
-    tiktok 2,135 行，含 11-14 老批次，语义层按批次取最新）。
-  - ⚠️ **发布链缺口（形态 A/B）**：物化视图定义变更不生效 + 刷新回落资产文件会 CASCADE 删下游
-    ⇒ 生产当前安全，但下一个改 `sql/semantic/*_mv.sql` 的发版会**静默失效**。详见下节。
-  - **回滚** = 重新部署上一个 tag（v7.42.0）。
+- **人员店铺归属三层修复：结算基数口径收敛 + 人员列姓名可读 + 统计缓存失效**
+  - **现象**（生产 2026-11 只读核查）：`EMP260011`（文鹏）在 `tiktok_my_dawie_mall_local` /
+    `tiktok_my_flora_mall_local` 有 2 条 active 归属（比例 0.3）、两店可分配率 100%
+    ⇒ **归属数据是对的**；但归属页「人员」列不显示名字、「预计提成（实发口径）」无数据。
+  - **三个独立根因**：① **展示层** —— 姓名被「共担目标 / 未设岗位」两个 `flex:0 0 auto`
+    标签挤成 0 宽裁掉；② **口径层** —— 统计接口把现场估算当金额、结算预览只读快照
+    ⇒ 同一行「参考值有数、可分配利润也是那个数、实发提成却是 0」；③ **缓存层** ——
+    保存可分配率后 `hr_shop_profit_statistics` 缓存不失效 ⇒ 页面显示旧值，像「配了没用」。
+  - **口径收敛（金额口径 = 快照行）**：新增唯一读取器
+    `ProfitBasisService.load_current_basis_rows(year_month)`，统计接口 / 结算预览 / 工资单三处共用；
+    守护 `test_profit_basis_single_version.py::Test单一读取器` 禁止消费方再自己 `select(ShopProfitBasis)`。
+    现场估算降级为**参考值** `profit_basis_reference_amount`，不参与任何金额计算。
+  - **三态与原因顺序**：结算基数分「未结算 / 未锁定 / 已锁定」；零提成原因里
+    **「快照尚未生成」排在「结算利润为 0」之前**（没快照时基数必然是 0，先说「利润为 0」会查错方向）；
+    唯一出处仍是 `backend/services/commission_reason_service.py`。
+  - **预览不再静默丢行**：去掉 INNER JOIN，非有效经营店铺（账号停用 / 角色非经营店铺）的归属行
+    照常出现、提成为 0 并写明原因（代价：多一次 ShopAccount 查询）。
+  - **写配置即失效缓存**：保存可分配率 / 增删改归属 / 批量 / 复制上月配置之后一律失效统计缓存。
+  - **展示层**：姓名给最小宽度，两个标签收进悬停提示，列宽 180 → 200px；
+    列名改「结算基数」（实发口径）+ 三态标签 + 参考值小字。
+  - **验证**：`pytest backend/tests -k "hr or commission or profit_basis or settlement or payroll"`
+    515 passed / 1 failed（`test_hr_performance_management_view_exposes_adjustment_panel` 为**改动前既有红灯**，
+    已用 `git show HEAD:` 核对确认与本批无关，按上线前规则不越界修）；核心集 86 passed；
+    前端 node 测试 696 全通过；`npx vite build` 通过；`verify_architecture_ssot.py` 4/4 PASS；ruff 全过。
+  - **无迁移、无生产数据写入**；回滚 = revert 本批两个提交（`30b48ecb` / `06a8749e`）。
+  - ⚠️ **11 月要出数仍需业务动作**：必须先完成人力成本分摊、生成并锁定利润基数快照
+    （生产 2026-11 仅 shopee 1 行快照且未锁定，`finance.employee_labor_cost_allocations` 整表 0 行）。
+    运营动作见 `docs/guides/MONTHLY_PROFIT_SETTLEMENT_RUNBOOK.md` §2.4.1。
 
 ## 已知未落地项
 
