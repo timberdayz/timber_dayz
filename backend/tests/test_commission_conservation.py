@@ -26,6 +26,7 @@ from backend.services.commission_caliber import calculate_employee_commission
 from modules.core.db import (
     EmployeeShopAssignment,
     PerformanceScore,
+    ShopAccount,
     ShopCommissionConfig,
     ShopProfitBasis,
 )
@@ -135,6 +136,24 @@ def _score_rows():
     ]
 
 
+def _shop_account_rows():
+    """有效经营店铺（账号启用 + 角色是经营店铺）。
+
+    结算预览现在会**显式**判断归属挂的店是否有效经营店铺，
+    不再把对不上的归属行静默丢掉 —— 所以守护测试必须把店铺账号建出来。
+    """
+    return [
+        SimpleNamespace(
+            platform=shop_key.split("|")[0],
+            platform_shop_id=shop_key.split("|")[1],
+            shop_account_id=shop_key.split("|")[1],
+            enabled=True,
+            business_role="operating_store",
+        )
+        for shop_key in INPUTS
+    ]
+
+
 def _make_db():
     db = AsyncMock()
 
@@ -143,6 +162,8 @@ def _make_db():
             entity = stmt.column_descriptions[0].get("entity")
             if entity is EmployeeShopAssignment:
                 return _MockResult(rows=_assignment_rows())
+            if entity is ShopAccount:
+                return _MockResult(rows=_shop_account_rows())
             if entity is ShopCommissionConfig:
                 return _MockResult(rows=_config_rows())
             if entity is ShopProfitBasis:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Dict
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +38,85 @@ def _month_bounds(year_month: str) -> tuple[date, date]:
 class ProfitBasisService:
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def load_current_basis_rows(
+        self, year_month: str
+    ) -> Dict[str, Dict[str, Any]]:
+        """读取当月**现行口径**的利润基数快照行 —— 金额口径的唯一读法。
+
+        为什么单独抽出来（SSOT）
+        -----------------------
+        以前「这家店当月赚了多少」有三种读法：
+
+        1. 店铺利润统计接口：没有锁定快照时**现场估算**一个参考值，并拿它算金额；
+        2. 结算预览（预计提成）：只读快照表，表里没有就是 0；
+        3. 工资单计算：只读快照表。
+
+        估算值 ≠ 快照值 ⇒ 同一行里会出现「参考列有数、提成列是 0」，
+        运营以为系统算错了，实际是两条口径。
+
+        现在统一成一条：**只有快照表里的现行口径行才是金额口径**。
+        现场估算（:meth:`build_profit_basis`）只能作为**参考值**单独展示，
+        绝不参与任何金额 —— 这样统计页、结算预览、工资单三处永远同源。
+
+        「锁定与否」只作为**状态**返回（未锁定 = 金额仍是预估），
+        不再作为「读不读这一行」的开关。
+
+        返回
+        ----
+        ``{"平台|店铺": {profit_basis_amount, cost_status, basis_version, is_locked}}``
+        """
+        rows = (
+            (
+                await self.db.execute(
+                    select(ShopProfitBasis).where(
+                        ShopProfitBasis.period_month == year_month,
+                        ShopProfitBasis.basis_version.in_(
+                            LaborCostPolicyService.KNOWN_BASIS_VERSIONS
+                        ),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        basis_by_shop: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            # 口径归一：历史口径（A_ONLY_V1 / A_PRE_COMMISSION_LABOR_V2）只保留审计，
+            # 不参与任何金额计算，否则同一个月会出现两套数字。
+            if LaborCostPolicyService.is_legacy_basis_version(
+                getattr(row, "basis_version", None)
+            ):
+                continue
+            key = _shop_key(
+                getattr(row, "platform_code", None),
+                getattr(row, "shop_id", None),
+            )
+            basis_by_shop[key] = {
+                "profit_basis_amount": _to_float(
+                    getattr(row, "profit_basis_amount", 0.0)
+                ),
+                "orders_profit_amount": _to_float(
+                    getattr(row, "orders_profit_amount", 0.0)
+                ),
+                "a_class_cost_amount": _to_float(
+                    getattr(row, "a_class_cost_amount", 0.0)
+                ),
+                "other_a_class_cost_amount": _to_float(
+                    getattr(row, "other_a_class_cost_amount", 0.0)
+                ),
+                "pre_commission_labor_cost_amount": _to_float(
+                    getattr(row, "pre_commission_labor_cost_amount", 0.0)
+                ),
+                "basis_version": str(
+                    getattr(row, "basis_version", "") or "SETTLEMENT_BASIS_V1"
+                ),
+                "cost_status": str(
+                    getattr(row, "cost_status", "") or "missing_labor_allocation"
+                ),
+                "is_locked": bool(getattr(row, "is_locked", False)),
+            }
+        return basis_by_shop
 
     async def ensure_fiscal_period_exists(
         self, year_month: str, *, commit: bool = True

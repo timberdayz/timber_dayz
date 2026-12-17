@@ -12,6 +12,10 @@ import {
   resolveEstimatedCommission,
   summarizeEmployeeCommissions
 } from '../src/domains/business/views/hr/shopAssignmentRules.js'
+import {
+  describeProfitBasisState,
+  hasProfitBasisSnapshot
+} from '../src/domains/business/views/hr/settlementDisplayRules.js'
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const rulesSource = readFileSync(
@@ -226,4 +230,29 @@ test('页面不再并列展示「未含结算系数」的两套口径', () => {
   assert.equal(shopAssignmentSource.includes('未含结算系数'), false)
   assert.equal(shopAssignmentSource.includes('预计提成（结算口径）'), false)
   assert.match(shopAssignmentSource, /预计提成（实发口径）/)
+})
+
+test('结算基数快照的三种状态分得清清楚楚', () => {
+  // 本月还没生成快照 ⇒ 提成无从谈起，页面必须先说这个
+  const missing = describeProfitBasisState({ profit_basis_available: false })
+  assert.equal(missing.label, '未结算')
+  assert.match(missing.text, /尚未生成利润基数快照/)
+
+  // 生成了但没锁定 ⇒ 金额是预估
+  const unlocked = describeProfitBasisState({
+    profit_basis_available: true,
+    profit_basis_locked: false
+  })
+  assert.equal(unlocked.label, '未锁定')
+  assert.match(unlocked.text, /尚未锁定/)
+
+  // 已锁定 ⇒ 金额已定稿
+  const locked = describeProfitBasisState({
+    profit_basis_available: true,
+    profit_basis_locked: true
+  })
+  assert.equal(locked.label, '已锁定')
+
+  assert.equal(hasProfitBasisSnapshot({ profit_basis_available: true }), true)
+  assert.equal(hasProfitBasisSnapshot({ profit_basis_available: false }), false)
 })

@@ -102,13 +102,19 @@ async def test_ensure_dim_shop_exists_rejects_collection_source(
     assert shop is None
 
 
-def test_shop_assignment_dialog_role_is_not_disabled():
+def test_shop_assignment_dialog_has_no_retired_role_field():
+    """归属的「角色」已退休：一行只回答「谁在这家店分多少提成」。
+
+    这里钉住**角色不再出现**，避免有人又把「主管/操作员」加回页面；
+    同时保证「+ 添加人员」入口下仍然可以自由选人（不需要、也不允许选角色）。
+    """
     source = Path(
         "frontend/src/domains/business/views/hr/ShopAssignment.vue"
     ).read_text(encoding="utf-8")
 
-    assert 'v-model="form.role"' in source
+    assert 'v-model="form.role"' not in source
     assert ':disabled="!!addForShopRow"' not in source
+    assert 'v-model="form.employee_code"' in source
 
 
 def test_shop_assignment_allocatable_profit_rate_uses_sync_helper():

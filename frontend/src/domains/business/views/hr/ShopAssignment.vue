@@ -139,14 +139,29 @@
               <span v-if="row._isFirst">¥{{ formatNumber(row.monthly_profit) }}</span>
             </template>
           </el-table-column>
-          <el-table-column width="150" align="right">
+          <el-table-column width="170" align="right">
             <template #header>
               <el-tooltip :content="PROFIT_BASIS_REFERENCE_HINT" placement="top">
-                <span>结算基数（参考）</span>
+                <span>结算基数</span>
               </el-tooltip>
             </template>
             <template #default="{ row }">
-              <span v-if="row._isFirst">¥{{ formatNumber(row.profit_basis_amount) }}</span>
+              <div v-if="row._isFirst" class="profit-basis-cell">
+                <span class="profit-basis-amount">
+                  ¥{{ formatNumber(row.profit_basis_amount) }}
+                </span>
+                <el-tooltip :content="profitBasisStateOf(row).text" placement="top">
+                  <el-tag size="small" :type="profitBasisStateOf(row).type">
+                    {{ profitBasisStateOf(row).label }}
+                  </el-tag>
+                </el-tooltip>
+                <span
+                  v-if="!hasProfitBasisSnapshot(row) && row.profit_basis_reference_amount"
+                  class="profit-basis-reference"
+                >
+                  参考 ¥{{ formatNumber(row.profit_basis_reference_amount) }}
+                </span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="成本明细" width="180" align="right">
@@ -223,7 +238,7 @@
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="人员" width="180" min-width="160">
+          <el-table-column label="人员" width="200" min-width="180">
             <template #header>
               <el-tooltip content="层级取自员工档案的职位名（只读、不落库），未设岗位显示「（未设岗位）」" placement="top">
                 <span>人员</span>
@@ -232,18 +247,26 @@
             <template #default="{ row }">
               <template v-if="!row._isAddRow">
                 <span class="person-cell">
+                  <!--
+                    「共担目标」不再单独占一格：
+                    它是一个**说明**，不是人员信息。以前两个标签 + 姓名挤在 180px 的列里，
+                    姓名这一段被 flex 压成 0 宽再被 overflow 裁掉 ⇒
+                    页面看上去就是「这列没显示名字」，但数据其实在。
+                    现在说明放进姓名的 tooltip，姓名有稳定宽度。
+                  -->
                   <el-tooltip
                     v-if="row._person"
-                    content="共同承接店铺目标"
+                    :content="personTooltipOf(row)"
                     placement="top"
                   >
-                    <el-tag size="small" type="info" class="person-cell-tag">
-                      共担目标
-                    </el-tag>
+                    <span class="person-cell-name">
+                      {{ (row._person && (row._person.employee_name || row._person.employee_code)) || '（未命名）' }}
+                    </span>
                   </el-tooltip>
-                  <span class="person-cell-name">
-                    {{ (row._person && (row._person.employee_name || row._person.employee_code)) || '' }}
-                  </span>
+                  <span
+                    v-else
+                    class="person-cell-name person-cell-empty"
+                  >（未命名）</span>
                   <el-tag
                     v-if="row._person"
                     size="small"
@@ -358,13 +381,30 @@
           <el-table-column prop="monthly_profit" label="当月利润" width="120" align="right">
             <template #default="{ row }">¥{{ formatNumber(row.monthly_profit) }}</template>
           </el-table-column>
-          <el-table-column width="150" align="right">
+          <el-table-column width="170" align="right">
             <template #header>
               <el-tooltip :content="PROFIT_BASIS_REFERENCE_HINT" placement="top">
-                <span>结算基数（参考）</span>
+                <span>结算基数</span>
               </el-tooltip>
             </template>
-            <template #default="{ row }">¥{{ formatNumber(row.profit_basis_amount) }}</template>
+            <template #default="{ row }">
+              <div class="profit-basis-cell">
+                <span class="profit-basis-amount">
+                  ¥{{ formatNumber(row.profit_basis_amount) }}
+                </span>
+                <el-tooltip :content="profitBasisStateOf(row).text" placement="top">
+                  <el-tag size="small" :type="profitBasisStateOf(row).type">
+                    {{ profitBasisStateOf(row).label }}
+                  </el-tag>
+                </el-tooltip>
+                <span
+                  v-if="!hasProfitBasisSnapshot(row) && row.profit_basis_reference_amount"
+                  class="profit-basis-reference"
+                >
+                  参考 ¥{{ formatNumber(row.profit_basis_reference_amount) }}
+                </span>
+              </div>
+            </template>
           </el-table-column>
           <el-table-column label="成本明细" width="180" align="right">
             <template #default="{ row }">
@@ -695,11 +735,13 @@ import {
 } from './shopAssignmentRules'
 import {
   describeAllocatableRate,
+  describeProfitBasisState,
   describeShopProfitTag,
   employeeCalculationStatusTag as employeeStatusTag,
   formatBasisVersion,
   formatCommissionZeroReason,
   formatCoefficient,
+  hasProfitBasisSnapshot,
   PROFIT_BASIS_REFERENCE_HINT
 } from './settlementDisplayRules'
 import { buildShopAccountLookup, decorateShopEntity } from '@/utils/shopDisplay'
@@ -953,6 +995,22 @@ function onPlatformChange() {
 // 员工的职位名（层级只是展示，来自员工档案）。
 function positionNameOf(employeeCode) {
   return resolvePositionName(employeeCode, positionByEmployee.value)
+}
+
+// 人员单元格的悬停说明：姓名 + 工号 + 岗位 + 承接方式。
+// 「共同承接店铺目标」原来是一个占宽度的标签，挤掉了姓名（见模板注释），
+// 现在放到这里，信息不丢、姓名可见。
+function personTooltipOf(row) {
+  const person = row?._person
+  if (!person) return ''
+  const name = person.employee_name || person.employee_code || '（未命名）'
+  const position = positionNameOf(person.employee_code)
+  return `${name}（${person.employee_code || '无工号'} / ${position}）· 共同承接店铺目标`
+}
+
+// 结算基数快照状态（已锁定 / 未锁定 / 未结算）。
+function profitBasisStateOf(row) {
+  return describeProfitBasisState(row?._shop || row)
 }
 
 function resetForm() {
@@ -1486,6 +1544,11 @@ async function loadConfigData() {
         monthly_sales: 0,
         monthly_profit: 0,
         profit_basis_amount: 0,
+        // 参考值：没有结算快照时的现场估算，只用于解释，不参与金额。
+        profit_basis_reference_amount: null,
+        // 快照状态：有没有生成 / 有没有锁定。
+        profit_basis_available: false,
+        profit_basis_locked: false,
         allocatable_profit_amount: null,
         other_a_class_cost_amount: 0,
         pre_commission_labor_cost_amount: 0,
@@ -1502,6 +1565,9 @@ async function loadConfigData() {
         byShop[key].monthly_sales = st.monthly_sales ?? 0
         byShop[key].monthly_profit = st.monthly_profit ?? 0
         byShop[key].profit_basis_amount = st.profit_basis_amount ?? 0
+        byShop[key].profit_basis_reference_amount = st.profit_basis_reference_amount ?? null
+        byShop[key].profit_basis_available = Boolean(st.profit_basis_available)
+        byShop[key].profit_basis_locked = Boolean(st.profit_basis_locked)
         byShop[key].allocatable_profit_amount = st.allocatable_profit_amount ?? null
         byShop[key].other_a_class_cost_amount = st.other_a_class_cost_amount ?? 0
         byShop[key].pre_commission_labor_cost_amount = st.pre_commission_labor_cost_amount ?? 0
@@ -1553,6 +1619,9 @@ async function loadConfigData() {
           monthly_sales: 0,
           monthly_profit: 0,
           profit_basis_amount: 0,
+          profit_basis_reference_amount: null,
+          profit_basis_available: false,
+          profit_basis_locked: false,
           allocatable_profit_amount: null,
           other_a_class_cost_amount: 0,
           pre_commission_labor_cost_amount: 0,
@@ -1807,19 +1876,52 @@ onMounted(async () => {
   gap: 4px;
   max-width: 100%;
   white-space: nowrap;
+  overflow: hidden;
+}
+/*
+ * 姓名是这列的主角：必须**有稳定可见宽度**。
+ * 以前姓名这一段既没设 min-width，又被两个标签（flex: 0 0 auto）挤占，
+ * 于是被压成 0 宽再被 overflow:hidden 裁掉 —— 页面看着就是「这列没名字」，
+ * 但数据其实是对的。现在姓名有最小宽度，标签可以收缩。
+ */
+.person-cell-name {
+  flex: 0 1 auto;
+  min-width: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-cell-empty {
+  color: #909399;
+}
+.person-cell-tag,
+.person-cell-position {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+/* 结算基数：金额口径 + 快照状态 + （没有快照时的）参考值 */
+.profit-basis-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.profit-basis-amount {
+  flex: 0 0 auto;
+}
+.profit-basis-reference {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #909399;
+  font-size: 12px;
 }
 /* 「+ 添加人员」入口放在固定左侧的店铺列，缩进对齐店铺名 */
 .add-person-button {
   margin-left: 4px;
   padding: 0;
-}
-.person-cell-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.person-cell-tag,
-.person-cell-position {
-  flex: 0 0 auto;
 }
 .shop-display-cell {
   line-height: 1.4;

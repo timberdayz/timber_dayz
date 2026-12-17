@@ -25,6 +25,7 @@ from backend.services.commission_caliber import (
 from modules.core.db import (
     EmployeeShopAssignment,
     PerformanceScore,
+    ShopAccount,
     ShopCommissionConfig,
     ShopProfitBasis,
 )
@@ -156,6 +157,21 @@ class TestPathParity:
                 entity = stmt.column_descriptions[0].get("entity")
                 if entity is EmployeeShopAssignment:
                     return _MockResult(rows=assignments)
+                if entity is ShopAccount:
+                    # 有效经营店铺：结算预览要显式判断归属挂的店是否有效，
+                    # 不再把对不上的归属行静默丢掉。
+                    return _MockResult(
+                        rows=[
+                            SimpleNamespace(
+                                platform=shop_key.split("|")[0],
+                                platform_shop_id=shop_key.split("|")[1],
+                                shop_account_id=shop_key.split("|")[1],
+                                enabled=True,
+                                business_role="operating_store",
+                            )
+                            for shop_key in INPUTS
+                        ]
+                    )
                 if entity is ShopCommissionConfig:
                     return _MockResult(
                         rows=[

@@ -73,7 +73,6 @@ from modules.core.db import (
     EmployeeShopAssignment,
     ShopCommissionConfig,
     EmployeeTarget,
-    ShopProfitBasis,
     PerformanceScore,
     PersonalPerformancePlan,
 )
@@ -1070,45 +1069,73 @@ async def apply_employee_performance_template(
         )
 
 
+async def _invalidate_hr_statistics_cache(
+    http_request: Optional[Request],
+    year_month: str,
+) -> None:
+    """配置写完之后立刻失效统计缓存。
+
+    为什么必须失效
+    --------------
+    店铺利润统计接口（可分配利润、店铺提成合计）是带缓存的。运营刚把某店的
+    可分配率从 0 改成 100%，如果缓存不失效，页面上的「可分配利润」仍是旧值 ⇒
+    看起来像「配了没用」，白白再改一遍。
+
+    缓存是**同一口径的旧副本**；不同步失效 = 同一个口径同时存在两个版本，
+    这正是 SSOT 最忌讳的事。
+    """
+    if http_request is None:
+        return
+    cache_service = getattr(
+        getattr(http_request.app, "state", None), "cache_service", None
+    )
+    if cache_service is None:
+        return
+    try:
+        await cache_service.delete("hr_shop_profit_statistics", month=year_month)
+        await cache_service.delete(
+            "hr_annual_profit_statistics", year=str(year_month[:4])
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Cache] 失效 HR 统计缓存失败: {exc}")
+
+
 async def _load_profit_basis_map(
     db: AsyncSession,
     year_month: str,
     shop_list: List[Dict[str, Any]],
     basis_version: str | None = None,
-) -> Dict[str, Dict[str, float]]:
+) -> Dict[str, Dict[str, Any]]:
+    """读每家店当月的利润基数：**金额口径（快照）+ 参考值（现场估算）**。
+
+    口径（SSOT）
+    ------------
+    * ``profit_basis_amount`` —— **金额口径**，只来自
+      :meth:`ProfitBasisService.load_current_basis_rows`（当月现行口径快照行）。
+      统计页的可分配利润、店铺提成合计、结算预览、工资单全部用这一个值，
+      不会再出现「统计页有数、预览页是 0」的两套口径。
+    * ``profit_basis_reference_amount`` —— **参考值**。没有快照行时用现场估算
+      补一个，仅用于解释「为什么这家店提成为 0」，**不参与任何金额**。
+    * ``profit_basis_available`` / ``profit_basis_locked`` —— 快照有没有生成 / 锁没锁。
+
+    ⚠️ 以前这里只取 ``is_locked`` 的行，取不到就用现场估算顶替金额；
+    页面于是出现「结算基数（参考）有数、可分配利润也是那个数、但预计提成是 0」
+    的自相矛盾。现在估算只做参考，金额口径唯一。
+    """
     basis_version = basis_version or await LaborCostPolicyService(
         db
     ).get_profit_basis_version(year_month)
-    rows = (
-        (
-            await db.execute(
-                select(ShopProfitBasis).where(
-                    ShopProfitBasis.period_month == year_month,
-                    ShopProfitBasis.basis_version == basis_version,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    basis_by_shop: Dict[str, Dict[str, float]] = {}
-    for row in rows:
-        if not bool(getattr(row, "is_locked", False)):
-            continue
-        basis_by_shop[_shop_key(row.platform_code, row.shop_id)] = {
-            "profit_basis_amount": float(row.profit_basis_amount or 0),
-            "orders_profit_amount": float(row.orders_profit_amount or 0),
-            "a_class_cost_amount": float(row.a_class_cost_amount or 0),
-            "other_a_class_cost_amount": float(
-                getattr(row, "other_a_class_cost_amount", 0) or 0
+    snapshot_rows = await ProfitBasisService(db).load_current_basis_rows(year_month)
+
+    basis_by_shop: Dict[str, Dict[str, Any]] = {}
+    for key, values in snapshot_rows.items():
+        basis_by_shop[key] = {
+            **values,
+            # 金额口径 = 快照金额；参考值暂时与它相同（没有更好的参考）。
+            "profit_basis_reference_amount": float(
+                values.get("profit_basis_amount") or 0
             ),
-            "pre_commission_labor_cost_amount": float(
-                getattr(row, "pre_commission_labor_cost_amount", 0) or 0
-            ),
-            "basis_version": str(
-                getattr(row, "basis_version", "") or "SETTLEMENT_BASIS_V1"
-            ),
-            "cost_status": str(getattr(row, "cost_status", "") or "locked"),
+            "profit_basis_available": True,
         }
 
     service = ProfitBasisService(db)
@@ -1116,6 +1143,8 @@ async def _load_profit_basis_map(
         key = _shop_key(shop.get("platform_code"), shop.get("shop_id"))
         if key in basis_by_shop:
             continue
+        # 没有快照行 ⇒ 金额口径为 0（本月还没结算），
+        # 只估一个**参考值**给页面解释用，不进任何金额计算。
         basis = await service.build_profit_basis(
             year_month=year_month,
             platform_code=shop["platform_code"],
@@ -1123,7 +1152,10 @@ async def _load_profit_basis_map(
             basis_version=basis_version,
         )
         basis_by_shop[key] = {
-            "profit_basis_amount": float(basis.get("profit_basis_amount") or 0),
+            "profit_basis_amount": 0.0,
+            "profit_basis_reference_amount": float(
+                basis.get("profit_basis_amount") or 0
+            ),
             "orders_profit_amount": float(basis.get("orders_profit_amount") or 0),
             "a_class_cost_amount": float(basis.get("a_class_cost_amount") or 0),
             "other_a_class_cost_amount": float(
@@ -1133,7 +1165,11 @@ async def _load_profit_basis_map(
                 basis.get("pre_commission_labor_cost_amount") or 0
             ),
             "basis_version": str(basis.get("basis_version") or "SETTLEMENT_BASIS_V1"),
-            "cost_status": str(basis.get("cost_status") or "missing_labor_allocation"),
+            # 没有快照 ⇒ 成本状态是「本月未结算」，不是估算里的「缺分摊」——
+            # 否则页面会挂一个误导性的红色标签，运营以为问题出在人力分摊。
+            "cost_status": "missing_snapshot",
+            "is_locked": False,
+            "profit_basis_available": False,
         }
     return basis_by_shop
 
@@ -1616,6 +1652,7 @@ async def create_employee_shop_assignment(
     body: EmployeeShopAssignmentCreate,
     db: AsyncSession = Depends(get_async_db),
     _current_user: DimUser = Depends(require_admin),
+    http_request: Request = None,
 ):
     """新增归属"""
     try:
@@ -1699,6 +1736,8 @@ async def create_employee_shop_assignment(
         db.add(rec)
         await db.commit()
         await db.refresh(rec)
+        # 配置变了 ⇒ 统计缓存里的旧金额作废（否则页面显示的还是改之前的数）
+        await _invalidate_hr_statistics_cache(http_request, body.year_month)
         emp = (
             await db.execute(
                 select(Employee.name).where(Employee.employee_code == rec.employee_code)
@@ -1728,6 +1767,7 @@ async def update_employee_shop_assignment(
     body: EmployeeShopAssignmentUpdate,
     db: AsyncSession = Depends(get_async_db),
     _current_user: DimUser = Depends(require_admin),
+    http_request: Request = None,
 ):
     """更新归属"""
     try:
@@ -1779,6 +1819,7 @@ async def update_employee_shop_assignment(
             setattr(rec, k, v)
         await db.commit()
         await db.refresh(rec)
+        await _invalidate_hr_statistics_cache(http_request, rec.year_month)
         emp = (
             await db.execute(
                 select(Employee.name).where(Employee.employee_code == rec.employee_code)
@@ -1807,6 +1848,7 @@ async def delete_employee_shop_assignment(
     id: int,
     db: AsyncSession = Depends(get_async_db),
     _current_user: DimUser = Depends(require_admin),
+    http_request: Request = None,
 ):
     """删除归属"""
     try:
@@ -1827,6 +1869,7 @@ async def delete_employee_shop_assignment(
         )
         await db.delete(rec)
         await db.commit()
+        await _invalidate_hr_statistics_cache(http_request, rec.year_month)
         return None
     except PayrollPeriodLockedError as exc:
         return error_response(ErrorCode.PARAMETER_INVALID, str(exc), status_code=409)
@@ -2194,6 +2237,7 @@ async def batch_employee_shop_assignments(
     body: EmployeeShopAssignmentBatchRequest,
     db: AsyncSession = Depends(get_async_db),
     _current_user: DimUser = Depends(require_admin),
+    http_request: Request = None,
 ):
     """批量挂靠 / 批量改提成比例 / 批量删归属。
 
@@ -2267,6 +2311,7 @@ async def batch_employee_shop_assignments(
                 )
 
         await db.commit()
+        await _invalidate_hr_statistics_cache(http_request, body.year_month)
         return {
             "success": True,
             "data": EmployeeShopAssignmentBatchData(
@@ -2375,6 +2420,7 @@ async def put_shop_commission_config(
     body: ShopCommissionConfigUpdate,
     db: AsyncSession = Depends(get_async_db),
     current_user: DimUser = Depends(get_current_user),
+    http_request: Request = None,
 ):
     """保存店铺可分配利润率（行内保存）"""
     try:
@@ -2417,6 +2463,8 @@ async def put_shop_commission_config(
             )
             db.add(rec)
         await db.commit()
+        # 可分配率改了 ⇒ 统计缓存里的旧金额作废（页面要立刻看到新口径）
+        await _invalidate_hr_statistics_cache(http_request, body.year_month)
         return {
             "success": True,
             "data": {
@@ -2441,6 +2489,7 @@ async def copy_employee_shop_assignments_from_prev_month(
     body: CopyFromPrevMonthBody,
     db: AsyncSession = Depends(get_async_db),
     current_user: DimUser = Depends(get_current_user),
+    http_request: Request = None,
 ):
     """将上一月的人员归属、提成比例和店铺利润率复制到指定月份。"""
     try:
@@ -2538,6 +2587,7 @@ async def copy_employee_shop_assignments_from_prev_month(
             target_config.allocatable_profit_rate = prev_config.allocatable_profit_rate
             updated += 1
         await db.commit()
+        await _invalidate_hr_statistics_cache(http_request, body.year_month)
         return {
             "success": True,
             "data": {
@@ -2773,6 +2823,15 @@ async def get_shop_profit_statistics(
                     "cost_status": basis.get("cost_status")
                     or "missing_labor_allocation",
                     "profit_basis_amount": profit_basis_amount,
+                    # 参考值：有快照时等于快照金额；没有快照时是现场估算，
+                    # **只用来解释「为什么提成为 0」，不参与任何金额计算**。
+                    "profit_basis_reference_amount": float(
+                        basis.get("profit_basis_reference_amount", 0)
+                    ),
+                    "profit_basis_available": bool(
+                        basis.get("profit_basis_available")
+                    ),
+                    "profit_basis_locked": bool(basis.get("is_locked")),
                     "allocatable_profit_rate": allocatable_rate,
                     "is_allocatable_rate_configured": is_rate_configured,
                     "allocatable_profit_amount": allocatable_profit,
@@ -2809,6 +2868,16 @@ async def get_shop_profit_statistics(
                         commission_ratio_sum=ass_ratio_sum,
                         cost_status=basis.get("cost_status")
                         or "missing_labor_allocation",
+                        # 快照没生成 = 本月还没结算，必须先说这个，
+                        # 否则运营会照着「利润为 0」去查，永远查不出问题。
+                        profit_basis_available=bool(
+                            basis.get("profit_basis_available")
+                        ),
+                        profit_basis_locked=(
+                            bool(basis.get("is_locked"))
+                            if basis.get("profit_basis_available")
+                            else None
+                        ),
                     ),
                 }
             )

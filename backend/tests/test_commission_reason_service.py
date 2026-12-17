@@ -79,3 +79,40 @@ def test_missing_labor_allocation_is_flagged_as_reference_only():
         commission_zero_reason(**_base(cost_status="missing_labor_allocation"))
         == "人力成本分摊未完成，当前为参考值"
     )
+
+
+def test_missing_snapshot_is_reported_before_zero_profit():
+    """本月没结算 ⇒ 先说「快照尚未生成」，不要让运营去查「利润为 0」。"""
+    reason = commission_zero_reason(
+        **_base(
+            profit_basis_amount=0.0,
+            estimated_total_commission=0.0,
+            commission_ratio=0.5,
+            commission_ratio_sum=0.5,
+            profit_basis_available=False,
+        )
+    )
+    assert reason is not None
+    assert "快照尚未生成" in reason
+    assert "结算利润为 0" not in reason
+
+
+def test_unlocked_snapshot_is_only_a_caveat_when_money_exists():
+    """快照没锁：有钱时只是提醒；没钱时先说快照没生成。"""
+    unlocked_with_money = commission_zero_reason(
+        **_base(profit_basis_available=True, profit_basis_locked=False)
+    )
+    assert unlocked_with_money is not None
+    assert "尚未锁定" in unlocked_with_money
+
+    unlocked_without_money = commission_zero_reason(
+        **_base(
+            profit_basis_amount=0.0,
+            estimated_total_commission=0.0,
+            commission_ratio=0.5,
+            commission_ratio_sum=0.5,
+            profit_basis_available=True,
+            profit_basis_locked=False,
+        )
+    )
+    assert unlocked_without_money == "本店本月结算利润为 0，暂不产生提成"

@@ -10,14 +10,30 @@ const source = fs.readFileSync(
   'utf8'
 )
 
-test('ShopAssignment page shows order profit and settlement basis as a reference value', () => {
+test('ShopAssignment page shows settlement basis as the real money caliber', () => {
   assert.equal(source.includes('当月利润'), true)
-  // 列标题必须是「结算基数（参考）」：这一列对不参与考核的店是现场估算参考值，
-  // 叫「提成计算基数」会让人以为它就是提成实际用的数。
-  assert.equal(source.includes('结算基数（参考）'), true)
+  // 列标题是「结算基数」：这一列现在是**实发口径**的利润基数，
+  // 可分配利润与预计提成都按它算（与工资单同源）。
+  // 现场估算只作为参考值单独标注，不参与金额。
+  assert.equal(source.includes('结算基数（参考）'), false)
   assert.equal(source.includes('提成计算基数'), false)
+  assert.equal(source.includes('结算基数'), true)
   assert.equal(source.includes('profit_basis_amount'), true)
+  assert.equal(source.includes('profit_basis_reference_amount'), true)
   assert.equal(source.includes('PROFIT_BASIS_REFERENCE_HINT'), true)
+  // 快照状态（未结算 / 未锁定 / 已锁定）必须显式呈现，
+  // 否则「为什么这家店提成为 0」仍然说不清楚。
+  assert.equal(source.includes('describeProfitBasisState'), true)
+  assert.equal(source.includes('hasProfitBasisSnapshot'), true)
+})
+
+test('ShopAssignment page never squeezes the employee name out of the person cell', () => {
+  // 回归防护：姓名曾经被两个「不压缩」的标签挤成 0 宽，
+  // 页面上看起来就是「人员这列没显示名字」，但数据其实是对的。
+  assert.match(source, /\.person-cell-name\s*\{[^}]*min-width:\s*32px/)
+  // 「共担目标」改为 tooltip 说明，不再单独占宽度。
+  assert.equal(source.includes('class="person-cell-tag"'), false)
+  assert.match(source, /personTooltipOf/)
 })
 
 test('ShopAssignment page uses net-profit wording for allocation and payout labels', () => {

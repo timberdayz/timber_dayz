@@ -712,12 +712,11 @@ def test_load_profit_basis_by_shop_reads_current_snapshot_during_draft_recalcula
 
     result = asyncio.run(service._load_profit_basis_by_shop("2026-03", [assignment]))
 
-    assert result == {
-        "shopee|s1": {
-            "profit_basis_amount": 1800.0,
-            "cost_status": "projected",
-        }
-    }
+    basis = result["shopee|s1"]
+    assert basis["profit_basis_amount"] == 1800.0
+    assert basis["cost_status"] == "projected"
+    # 锁定状态随快照一起带出来（金额口径不受锁没锁影响）
+    assert basis["is_locked"] is False
 
 
 @pytest.mark.parametrize("legacy_version", ["A_ONLY_V1", "A_PRE_COMMISSION_LABOR_V2"])

@@ -34,10 +34,21 @@ MIGRATION = (
 )
 
 #: 读利润基数的服务 / 脚本（必须跳过历史口径行）
+#:
+#: ⚠️ 2026-12-17：利润基数的**唯一读取器**收敛到
+#: ``ProfitBasisService.load_current_basis_rows``（SSOT）。
+#: 统计接口、结算预览、工资单三处都走它，不再各自查表 ——
+#: 「这家店当月赚多少」只允许有一个读法。
 READERS = [
-    REPO_ROOT / "backend/services/hr_income_calculation_service.py",
+    REPO_ROOT / "backend/services/profit_basis_service.py",
     REPO_ROOT / "backend/services/monthly_profit_settlement_service.py",
     REPO_ROOT / "scripts/check_monthly_profit_dashboard_readiness.py",
+]
+
+#: 消费利润基数的模块（必须走同一个读取器，不自己查表）
+CONSUMERS = [
+    REPO_ROOT / "backend/services/hr_income_calculation_service.py",
+    REPO_ROOT / "backend/domains/business/routers/hr_commission.py",
 ]
 
 
@@ -100,6 +111,22 @@ class Test读取时跳过历史口径:
             r"is_legacy_a_only_basis_version\(\s*\n?\s*getattr\(\s*row",
             text,
         ), f"{path.name} 仍按「仅 A 类成本」判定 legacy，会漏掉 A_PRE_COMMISSION_LABOR_V2"
+
+
+class Test单一读取器:
+    """「这家店当月赚多少」只允许有一个读法（SSOT）。"""
+
+    @pytest.mark.parametrize("path", CONSUMERS, ids=lambda p: p.name)
+    def test_consumer_uses_shared_reader(self, path):
+        text = path.read_text(encoding="utf-8")
+        assert "load_current_basis_rows" in text, (
+            f"{path.name} 没有走统一读取器 —— "
+            "统计页、结算预览、工资单会各自读一遍利润基数，迟早漂移。"
+        )
+        assert "select(ShopProfitBasis)" not in text, (
+            f"{path.name} 自己查了利润基数表 —— "
+            "必须走 ProfitBasisService.load_current_basis_rows。"
+        )
 
 
 class Test迁移删除历史口径:

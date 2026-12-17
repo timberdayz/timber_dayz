@@ -29,11 +29,19 @@ def commission_zero_reason(
     cost_status: str = "",
     commission_ratio: Optional[float] = None,
     commission_ratio_sum: Optional[float] = None,
+    profit_basis_available: Optional[bool] = None,
+    profit_basis_locked: Optional[bool] = None,
 ) -> Optional[str]:
     """预计提成为 0 时给出业务原因；不是 0 就返回 ``None``。
 
     顺序按「最先要解决的那个原因」排列：
-    配置缺失 → 政策为 0 → 亏损 → 没人负责 → 提成比没配 → 成本口径未就绪。
+    配置缺失 → 政策为 0 → 亏损 → **快照没生成** → 没人负责 → 提成比没配
+    → 成本口径未就绪 → 结算利润为 0。
+
+    ⚠️ 「快照没生成」必须排在「结算利润为 0」前面：
+    没有快照时利润基数就是 0，如果不先说清楚，
+    运营看到的是「这家店利润为 0」，实际是**月度结算还没做** ——
+    照着「利润为 0」去查，永远查不出问题。
 
     参数
     ----
@@ -47,6 +55,12 @@ def commission_zero_reason(
         个人维度的归属提成比；传了就按「这个人的提成比没配」来提示。
     commission_ratio_sum:
         店铺维度的归属提成比合计；传了就按「合计为 0」来提示。
+    profit_basis_available:
+        该店当月的利润基数**快照行是否已生成**。``False`` 表示
+        月度结算还没做 ⇒ 提成金额无从谈起，必须先说这个。
+    profit_basis_locked:
+        快照是否已锁定。``False`` 表示金额仍是预估（工资单确认后自动锁定）。
+        只在**确实算出了钱**时作为提醒，不影响「提成为 0」的判断。
     """
     if not is_rate_configured:
         return "未配置可分配率，该店本月不参与提成分配"
@@ -54,6 +68,11 @@ def commission_zero_reason(
         return "可分配率为 0，该店本月不参与提成分配"
     if float(profit_basis_amount or 0.0) < 0:
         return "本店本月结算利润为负（亏损），按规则不计提成"
+    if profit_basis_available is False:
+        return (
+            "本月利润基数快照尚未生成，提成暂不可计算："
+            "请先完成人力成本分摊并生成/锁定利润基数"
+        )
     if not has_assignment:
         return "本店本月没有生效的归属与提成比配置"
     if commission_ratio is not None and float(commission_ratio or 0.0) <= 0:
@@ -64,4 +83,6 @@ def commission_zero_reason(
         return "本店本月结算利润为 0，暂不产生提成"
     if str(cost_status or "") == "missing_labor_allocation":
         return "人力成本分摊未完成，当前为参考值"
+    if profit_basis_locked is False:
+        return "本月利润基数尚未锁定，当前金额为预估（工资单确认后自动锁定）"
     return None
