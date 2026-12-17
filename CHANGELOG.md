@@ -96,8 +96,15 @@
 - 前端 node 测试 **696 全通过**；`npx vite build` 通过；
   `scripts/verify_architecture_ssot.py` **4/4 PASS**；`scripts/verify_team_skills_sync.py` 两份副本一致；
   ruff 本批全部改动文件通过。
-- ⚠️ 本机 `scripts/verify_release_local.py` 的**功能步骤全过**，唯一失败是**本机 Docker 镜像构建**
-  （`Dockerfile.frontend` 的 `apk add` 拉 Alpine CDN 报 I/O/TLS 错误，与本批代码无关；CI 构建通过）。
+- **本地发版门禁**：`scripts/verify_release_local.py --skip-build` 的功能步骤全过
+  （发布 tag 生成校验 / 远程部署契约 / 角色完整性 / 生产 env / 迁移两段式 / ORM↔库漂移体检 /
+  compose config / 云同步校验 + 快照演练）⇒ **exit 0**。
+  ⚠️ **唯一失败的是本机 Docker 镜像构建这一步**：`pip` 解析 `uvicorn==0.54.0` 报
+  `from versions: none`（同一轮里其余 130+ 个包都正常下载）⇒ **本机到 PyPI 的索引抖动**，
+  **与本批改动无关**（本批未动任何 `requirements*.txt` / Dockerfile；同一 lock 文件里的
+  `uvicorn==0.54.0` 在 v7.44.0–v7.47.0 的 CI 构建中连续通过，v7.47.0 的
+  `deploy-production.yml` 全程 success 13m32s）⇒ **镜像构建以 CI 流水线为准**，
+  CI 构建失败会在触碰生产之前中止发布。
 
 ### 七、V2 债（本次不做，已记账）
 

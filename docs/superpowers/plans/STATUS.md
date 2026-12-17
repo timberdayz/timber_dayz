@@ -71,6 +71,9 @@
     前端 node 测试 **696 全通过**；`npx vite build` 通过；
     `verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致；
     ruff 本批全部文件通过。
+  - **本地发版门禁**：`verify_release_local.py --skip-build` 功能步骤全过 ⇒ exit 0；
+    ⚠️ 本机镜像构建一步失败（`pip` 解析 `uvicorn==0.54.0` 报 `from versions: none` = 本机索引抖动；
+    **本批未动任何 lock/Dockerfile**，同一 lock 已在 v7.44.0–v7.47.0 的 CI 构建中通过）⇒ 镜像构建以 CI 为准。
   - **文档**：ADR `docs/adr/2026-12-18-shop-operating-profit-and-total-cost-caliber.md`；
     指标词典（`profit_basis_amount` 店铺经营利润、`monthly-total-cost`、`company-profit`、`commission-amount`）
     + bundle 副本同步；月结 Runbook §2.1/§2.2/§2.4/§2.4.1 + §17.4/§17.5 签字记录。
