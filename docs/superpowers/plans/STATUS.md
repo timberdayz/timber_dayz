@@ -39,43 +39,35 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.48.0（2026-12-18）
+## 最新发布：v7.48.1（2026-12-18）
 
-- **店铺经营利润与当月总成本口径收敛：人力成本不再摊进店**
-  - **现象**（生产 2026-11 只读核查）：两家 tiktok 薄利店被「提成前人力成本 8,253.50」压成亏损 ⇒ 提成归零；
-    `8,253.50 = 文鹏直接分摊 1,000 + 公司池 14,507 × (1,000/2,000)`，公司池是 **6 个没有店铺归属的员工**的底薪。
-  - **根因**（不是 bug，是三个概念被混在一起）：① **人的成本摊进了店的成本**；② **「这家店赚多少」有三套读法**
-    （快照金额 / 现场估算参考值 / 锁定状态）⇒「参考值有数、提成却是 0」；③ **概览与结算链路各算一遍人力成本**。
-  - **口径**（2026-12-18 业务拍板）：`店铺经营利润 = 当月订单利润 − 费用管理该店当月成本（不含人力成本）`；
-    `当月总成本 = 费用+底薪+提成+绩效工资`；`公司利润 = Σ店铺经营利润 − 底薪 − 提成 − 绩效工资`；恒等式 `Σ订单利润 − 当月总成本 = 公司利润`。
-  - **落地**：金额口径**实时算**（唯一读取器 `ProfitBasisService.load_shop_operating_profit_rows`，守护
-    `test_profit_basis_single_version.py::Test单一读取器`）；新增 SSOT 服务 `MonthlyCostSummaryService`（当月总成本 +
-    恒等式当场自检，容差 0.01）；删除快照读取器 / 参考值 / 三态 / 公司池二次分摊 / 底薪摊入 /「缺分摊 ⇒ 不许结算」守卫 /
-    月结两轮迭代；`finance.shop_profit_basis` 降为**月结留痕**，不参与任何金额计算。
-  - **展示层**：概览「预估费用」→「**当月总成本**」、「预估结算利润基数」→「**公司利润**」，成本明细块改 4 项新拆分
-    （店铺费用 / 底薪 / 提成 / 绩效工资）；归属页「结算基数」→「**店铺经营利润**」，去三态与参考值，加「**费用未录入**」标记。
-  - **「费用未录入」**：按 0 计算但显式标记（`cost_recorded`），**不是**提成为 0 的原因；概览出「N 家店费用未录入」补录清单。
-  - **验证**：pytest backend/tests 全量 **6559 passed / 1 failed**（唯一失败
-    `test_hr_performance_management_view_exposes_adjustment_panel` 为**改动前既有红灯**，已用 `git show HEAD:` 核对逐字节相同）；
-    前端 node 测试 **696 全通过**；vite build 通过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致；ruff 全过。
-  - **本地发版门禁**：`verify_release_local.py --skip-build` 功能步骤全过 ⇒ exit 0；⚠️ 本机镜像构建一步失败（`pip` 解析
-    `uvicorn==0.54.0` 报 `from versions: none` = 本机索引抖动；**本批未动任何 lock/Dockerfile**）⇒ 镜像构建以 CI 为准。
-  - **文档**：ADR `docs/adr/2026-12-18-shop-operating-profit-and-total-cost-caliber.md`；指标词典（`profit_basis_amount`
-    店铺经营利润、`monthly-total-cost`、`company-profit`、`commission-amount`）+ bundle 副本同步；月结 Runbook §2.1/§2.2/§2.4/§2.4.1 + §17.4/§17.5。
-  - **⚠️ 跨月不可直接比较**：2026-12 之前的「利润基数」含底薪摊入；补录费用后必须重算该月。
-  - **⚠️ V2 债**：财务结算看板（`/financial-management`）仍是「快照 + 分摊表」旧口径，
-    与结算链路**尚未合并**，两条链路的数不要互相引用。
-  - **无迁移、无生产数据写入**；回滚 = revert 本批提交，或重新部署上一个 tag（v7.47.0）。
-  - **生产已发版并验收（2026-12-18 实测）**：run `50108009438` 全绿（Build 8m48s / Deploy 4m51s）；7 容器全 healthy、
-    镜像全 **v7.48.0**；内外网 `/api/healthz/ready` = ready / v7.48.0；视图重建 35 成功 0 失败；nginx 全量仅 2 笔 5xx
-    且都在 v7.47.0 窗口（**本次部署后 0 笔**）；产物含本批新代码（后端新读取器 + 新服务、前端 3 个 bundle 含新文案）；
-    **零数据写入**：5 张表行数与内容指纹与部署前逐字节相同。
-  - **新口径在生产只读跑通**：2026-11 恒等式 **identity_ok=true**（订单利润 38,822.50 − 费用 21,301.71 = 经营利润 17,520.79；
-    总成本 37,808.71；公司利润 1,013.79）；**与旧快照逐分精确对账**（138.57 − 8,253.50 = −8,114.93 旧快照 basis）
-    ⇒ 文鹏两店预计提成由 **0.00** 变为 **≈70.05**（可分配率 100% × 提成比 0.3）。
-  - **⚠️ 既有缺陷（非本批引入）**：`payroll-records/{ym}/refresh-all` 长期 500（2026-08/10/11 均出现），疑似本批删掉的
-    「缺分摊」守卫（旧快照 `cost_status=missing_labor_allocation` 即触发条件）；旧容器 stdout 已轮转 ⇒ 根因未坐实；
-    该端点会写生产数据 ⇒ 零写入承诺下未调用。
+- **有效经营店铺判定修正：枚举比较恒假 ⇒ 预计提成恒为 0**
+  - **现象**：归属页 2026-11 tiktok `FIORO_MY` 一行自相矛盾 —— 店铺经营利润 ¥138.57 / 可分配利润 ¥138.57 /
+    可分配率 100% / 提成比 30%，**预计提成却是 ¥0.00**（状态「已分配 · 待补数据」）。
+  - **根因**：`_load_eligible_shop_keys()`（有效经营店铺的**唯一判定**）的 Python 侧二次判定写成
+    `str(getattr(row, "business_role", "")) != "operating_store"`；`business_role` 是 `SAEnum` 列，
+    ORM 返回枚举成员，而 Python 3.11 下 `str(枚举成员)` = `'ShopAccountBusinessRole.operating_store'`
+    ⇒ **永远不相等** ⇒ 18 家有效经营店铺被**全部**判成无效 ⇒ 每家店 `shop_eligible=false`
+    ⇒ 结算预览把可分配利润与预计提成**强制归零**，零提成原因统一报「该店账号已停用或不是经营店铺」——
+    而店一直启用着、角色一直是 `operating_store`。
+  - **不是没规矩，是绕过既有 SSOT**：同一个坑 2026-11-07 已在 `shop_identity_reconciliation_service` 踩过，
+    `modules/core/validators.py::normalize_enum_value`（文档：「凡是读取 SAEnum 列做比较的地方都必须经过本函数」）
+    就是那次的产物 ⇒ 本次改回走 SSOT：`normalize_enum_value(getattr(row, "business_role", None))`。
+  - **生产实测**：修复前 eligible = **0**（库里明明有 18 条 `enabled=true + operating_store`）、提成 ¥0.00；
+    修复后 eligible = **30**、文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48，零提成原因消失）。
+  - **改动只有一处比较** + 新增守护 `backend/tests/test_enum_comparison_guard.py`（6 例）：
+    喂**真枚举成员**断言店被保留（行为断言，不只 grep 源码）；断言 `str(枚举成员) != 枚举值`；
+    断言该函数必须引用 `normalize_enum_value`；**全仓扫描**禁止再出现 `str(getattr(..., "business_role", ...))`
+    式比较（实测全仓仅此一处违规）。
+  - **历史月份不回填落库**（业务 2026-12-18 决定）：`c_class.employee_commissions` 里 2026-11 提成仍是旧值 0.00；
+    页面显示的是**实时算**的数，**实发以月结刷新为准** ⇒ 页面与结果表暂时不一致是有意为之。
+  - **「待补数据」标签仍在**：`pending_store_performance`（店铺绩效/赛马未算），只影响**绩效工资**、不影响提成金额
+    （提成零系数）⇒ 记 V2。
+  - **验证**：新增守护 6 例全过；提成链路相关回归 68 例全过；pytest 全量 **6565 passed / 1 failed / 8 skipped**
+    （比 v7.48.0 多 6 例 = 新增守护，**失败集与改动前完全相同**：仍是 `test_hr_performance_adjustment_frontend_contract.py`
+    那盏改动前既有红灯）；ruff 全过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致。
+  - **无迁移、无生产数据写入**；回滚 = 重新部署上一个 tag（v7.48.0）。
+  - **上一版 v7.48.0**（店铺经营利润与当月总成本口径收敛）已上线并验收，证据见 archive。
 
 ## 已知未落地项
 

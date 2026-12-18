@@ -1,4 +1,97 @@
 # Changelog - 西虹 ERP 系统
+## [v7.48.1] - 2026-12-18 - 有效经营店铺判定修正：枚举比较恒假导致预计提成恒为 0
+
+> **无数据库迁移、无生产数据写入**：本批只改**一处比较** + 加一个守护文件。
+> **页面数字会变（有意为之）**：归属页/统计页的「预计提成（实发口径）」不再恒为 `¥0.00`。
+> **历史月份不落库**：按业务决定，2026-11 等历史月份的提成**不**回填
+> `c_class.employee_commissions`（页面显示的是实时算出来的数，结果表仍是旧值 ⇒ 实发以月结刷新为准）。
+> 回滚 = 重新部署上一个 tag（v7.48.0）。
+
+### 一、现象：一行代码，让全平台的预计提成恒为 0
+
+v7.48.0 上线后，归属页出现**自相矛盾**的一行（2026-11，tiktok `FIORO_MY`）：
+
+```
+店铺经营利润 ¥138.57 | 可分配利润 ¥138.57 | 可分配率 100% | 提成比例 30%
+预计提成（实发口径） ¥0.00   状态：已分配 · 待补数据
+```
+
+经营利润是正的、可分配率是 100%、提成比是 30% ⇒ 按口径应该是 `138.57 × 100% × 30% = 41.57`。
+
+### 二、根因：`str(枚举成员)` 永远不等于它的值
+
+`HRIncomeCalculationService._load_eligible_shop_keys()` 是「哪些店算有效经营店铺」的**唯一判定**
+（归属页、统计页、结算预览、工资单共用）。它有**两道**判定：SQL 一道、Python 一道。
+问题出在第二道：
+
+```python
+# 修复前
+if str(getattr(row, "business_role", "") or "") != "operating_store":
+    continue
+```
+
+`business_role` 是 `SAEnum(ShopAccountBusinessRole)` 列，ORM 返回的是**枚举成员**。
+Python 3.11 的 `Enum.__str__` 给出的是 `'ShopAccountBusinessRole.operating_store'`，
+**永远不等于** `'operating_store'` ⇒ 这一行把**全部**有效经营店铺判成无效。
+
+生产只读实测（2026-12-18）：
+
+| | eligible 店铺数 | 文鹏 2026-11 预计提成 |
+|---|---|---|
+| 修复前 | **0**（库里明明有 18 条 `enabled=true + operating_store`） | ¥0.00 |
+| 修复后 | **30** | **¥70.05**（41.57 + 28.48） |
+
+⇒ 每一家的 `shop_eligible=false` ⇒ 结算预览把 `allocatable_profit_amount` 强制成 0、
+`estimated_commission` 强制成 0，零提成原因统一报「**该店账号已停用或不是经营店铺，本月暂不参与提成**」
+—— 而店其实一直启用着、角色也一直是 `operating_store`。
+
+### 三、这不是没规矩，是**绕过了既有 SSOT**
+
+同一个坑 **2026-11-07 已经在 `shop_identity_reconciliation_service` 上踩过一次**，
+`modules/core/validators.py::normalize_enum_value()` 就是那次的产物，
+它的文档里写着：
+
+> **凡是读取 SAEnum 列做比较的地方，都必须经过本函数。**
+
+⇒ 本次不是没有规矩，是**绕过规矩**。修复就是回到 SSOT：
+
+```python
+# 修复后
+if normalize_enum_value(getattr(row, "business_role", None)) != "operating_store":
+    continue
+```
+
+### 四、修复与守护
+
+- 改动**只有一处比较**（`backend/services/hr_income_calculation_service.py`），
+  语义与 SQL 侧一致，Python 侧二次判定保留（绕过过滤的数据来源仍会被挡掉）。
+- 新增守护 `backend/tests/test_enum_comparison_guard.py`（6 例）：
+  - **行为断言**：喂**真枚举成员**进去，断言有效经营店铺被保留（只 grep 源码挡不住「换个写法又错」）；
+  - 断言 `str(枚举成员) != 枚举值`，把这个坑的根因钉在测试里；
+  - 断言该函数必须引用 `normalize_enum_value`；
+  - **全仓扫描**：`business_role` 是当前唯一的 `SAEnum` 列，不许再有 `str(getattr(..., "business_role", ...))` 式比较
+    （本次实测全仓**仅此一处**违规）。
+
+### 五、影响面与业务决定
+
+- 影响：所有店铺、所有月份的「预计提成」列（原先恒 0 ⇒ 现在是真实值）。
+- **历史月份不回填落库**（业务 2026-12-18 决定）：`c_class.employee_commissions` 里
+  2026-11 的提成仍是旧口径的 `0.00`；页面显示的是**实时算**出来的数，
+  **实发金额仍以月结刷新为准** ⇒ 页面数字与结果表暂时不一致，是有意为之，不是 bug。
+- 「待补数据」标签**仍在**：它是 `pending_store_performance`（店铺绩效/赛马评分未算），
+  只影响**绩效工资**，**不影响提成金额**（提成零系数）⇒ 记到 V2。
+
+### 六、验证
+
+- 新增守护 6 例全过；提成链路相关回归 68 例全过；
+- `pytest backend/tests` 全量 **6565 passed / 1 failed / 8 skipped**（628s）——
+  比 v7.48.0 的 6559 多 6 例（正是新增守护），**失败集与改动前完全相同**
+  （唯一失败仍是 `test_hr_performance_management_view_exposes_adjustment_panel` 这盏改动前既有红灯）；
+- ruff 全过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致；
+- 生产只读验证（容器内直调 SSOT 服务，**未打补丁、未写任何数据**）：
+  修复前 eligible=0 / 提成 0.00；按修好的判定 monkeypatch 后 eligible=30，
+  文鹏 2026-11 `expected_commission=70.05`（两店 41.57 / 28.48，零提成原因消失）。
+
 ## [v7.48.0] - 2026-12-18 - 店铺经营利润与当月总成本口径收敛：人力成本不再摊进店
 
 > **无数据库迁移、无生产数据写入**：本批是口径收敛 + 读路径重写 + 展示层简化。

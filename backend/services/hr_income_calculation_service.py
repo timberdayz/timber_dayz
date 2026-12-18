@@ -38,6 +38,7 @@ from modules.core.db import (
     ShopAccount,
 )
 from modules.core.logger import get_logger
+from modules.core.validators import normalize_enum_value
 from backend.services.postgresql_shop_metrics_service import load_shop_monthly_metrics
 from backend.services.labor_cost_policy_service import LaborCostPolicyService
 from backend.services.profit_basis_service import ProfitBasisService
@@ -314,7 +315,11 @@ class HRIncomeCalculationService:
             # （直连写库、测试替身、未来的同步任务）都会被当成有效店铺。
             if not bool(getattr(row, "enabled", False)):
                 continue
-            if str(getattr(row, "business_role", "") or "") != "operating_store":
+            # ⚠️ 必须走 normalize_enum_value（SAEnum 列比较的 SSOT）：
+            # `str(member)` 在 Python 3.11 下等于 'ShopAccountBusinessRole.operating_store'，
+            # 永远不等于 'operating_store' ⇒ 这一行曾经把**全部**有效经营店铺判成无效，
+            # 于是每一家店的预计提成都被归零（2026-12-18 生产实测）。
+            if normalize_enum_value(getattr(row, "business_role", None)) != "operating_store":
                 continue
             platform_code = str(getattr(row, "platform", "") or "").lower()
             for candidate in (
