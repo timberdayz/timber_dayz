@@ -67,6 +67,16 @@
     （比 v7.48.0 多 6 例 = 新增守护，**失败集与改动前完全相同**：仍是 `test_hr_performance_adjustment_frontend_contract.py`
     那盏改动前既有红灯）；ruff 全过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致。
   - **无迁移、无生产数据写入**；回滚 = 重新部署上一个 tag（v7.48.0）。
+  - **生产已发版并验收（2026-12-18 实测）**：run `50222757210` 全绿（Build 7m48s / Deploy 4m54s）；
+    7 容器全 healthy、镜像全 **v7.48.1**、内外网 `/api/healthz/ready` = ready / v7.48.1；视图重建 35 成功 0 失败；
+    nginx 全量访问日志 **0 笔 5xx**；产物含修复（`hr_income_calculation_service.py:322` 是
+    `normalize_enum_value(getattr(row, "business_role", None))`，旧写法 **0 处**）。
+  - **修复运行时生效（容器内只读直调）**：`eligible_shop_keys` = **30**（修复前 0）；
+    文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48），零提成原因「该店账号已停用或不是经营店铺」已消失。
+  - **零数据写入复核**：6 张表行数与内容 md5 部署前后逐字节一致（含 `c_class.employee_commissions` 20 行
+    `39c02847…` 未变 ⇒ 符合「历史月份先不落库」）。⚠️ 归因：`a_class.shop_commission_config` 的整行 md5
+    在**部署之前**就变了（`995a3786…`→`6cc572ce…`），但业务字段指纹 `e7eb046b…` 与值完全没变
+    ⇒ 只是 `updated_at` 被业务在页面上点「保存」刷新（北京时间 11:53:47），**不是部署写入**。
   - **上一版 v7.48.0**（店铺经营利润与当月总成本口径收敛）已上线并验收，证据见 archive。
 
 ## 已知未落地项

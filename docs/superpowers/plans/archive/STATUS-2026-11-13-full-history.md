@@ -2475,3 +2475,53 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
   - **⚠️ V2 债**：财务结算看板（`/financial-management`）仍是「快照 + 分摊表」旧口径，与结算链路**尚未合并**，
     两条链路的数不要互相引用；`finance.employee_labor_cost_allocations` 保留写入（留痕），不再进金额。
   - **无迁移、无生产数据写入**；回滚 = revert 本批提交，或重新部署上一个 tag（v7.47.0）。
+
+## 最新发布：v7.48.1（2026-12-18）
+
+- **有效经营店铺判定修正：枚举比较恒假 ⇒ 预计提成恒为 0**
+  - **现象**：归属页 2026-11 tiktok `FIORO_MY` 一行自相矛盾 —— 店铺经营利润 ¥138.57 / 可分配利润 ¥138.57 /
+    可分配率 100% / 提成比 30%，**预计提成却是 ¥0.00**，零提成原因报「该店账号已停用或不是经营店铺」。
+  - **根因**：`_load_eligible_shop_keys()`（有效经营店铺的**唯一判定**）的 Python 侧二次判定写成
+    `str(getattr(row, "business_role", "")) != "operating_store"`；`business_role` 是 `SAEnum` 列，
+    ORM 返回枚举成员，而 Python 3.11 下 `str(枚举成员)` = `'ShopAccountBusinessRole.operating_store'`
+    ⇒ **永远不相等** ⇒ 18 家 `enabled=true + operating_store` 的店被**全部**判成无效 ⇒ eligible 集合为空
+    ⇒ 每家店 `shop_eligible=false` ⇒ 可分配利润与预计提成被**强制归零**。
+  - **不是没规矩，是绕过既有 SSOT**：同一个坑 2026-11-07 已在 `shop_identity_reconciliation_service` 踩过，
+    `modules/core/validators.py::normalize_enum_value`（文档：「凡是读取 SAEnum 列做比较的地方都必须经过本函数」）
+    就是那次的产物 ⇒ 本次改回走 SSOT。
+  - **改动只有一处比较** + 新增守护 `backend/tests/test_enum_comparison_guard.py`（6 例）：
+    喂**真枚举成员**断言店被保留（行为断言，不只 grep 源码）；断言 `str(枚举成员) != 枚举值`；
+    断言该函数必须引用 `normalize_enum_value`；**全仓扫描**禁止再出现 `str(getattr(..., "business_role", ...))`
+    式比较（实测全仓仅此一处违规）。
+  - **生产实测**：修复前 eligible = **0**、提成 ¥0.00；修复后 eligible = **30**、
+    文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48），零提成原因消失。
+  - **历史月份不回填落库**（业务 2026-12-18 决定）：`c_class.employee_commissions` 里 2026-11 提成仍是旧值 0.00；
+    页面显示的是**实时算**的数，**实发以月结刷新为准** ⇒ 页面与结果表暂时不一致是有意为之。
+  - **「待补数据」标签仍在**：`pending_store_performance`（店铺绩效/赛马未算），只影响**绩效工资**、
+    不影响提成金额（提成零系数）⇒ 记 V2。
+  - **验证**：新增守护 6 例全过；提成链路相关回归 68 例全过；pytest 全量 **6565 passed / 1 failed / 8 skipped**
+    （比 v7.48.0 多 6 例 = 新增守护，**失败集与改动前完全相同**：仍是
+    `test_hr_performance_adjustment_frontend_contract.py` 那盏改动前既有红灯）；ruff 全过；
+    `verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致。
+  - **发版链**：提交 `7af30dee`（含 VERSION 升版）⇒ annotated tag `v7.48.1`
+    ⇒ 推 GitHub 触发部署 + 推 CNB 镜像（双镜像 tag 对象同为 `829254c6`）
+    ⇒ `sync_main_mirrors.ps1 -Sync`（双镜像 main 同为 `7af30dee`）。
+  - **生产已发版并验收（2026-12-18 实测）**：run `50222757210` 全绿（Build 7m48s / Deploy 4m54s）；
+    7 容器全 healthy、镜像全 **v7.48.1**、容器内 `/app/VERSION` = v7.48.1；内外网
+    `/api/healthz/ready` = ready / **v7.48.1** / database=connected / dashboard=ready；
+    视图重建 `rebuild_views_20261218_122304.log` **35 成功 0 失败**；nginx 全量访问日志 **0 笔 5xx**；
+    产物含修复（`hr_income_calculation_service.py:322` 为 `normalize_enum_value(getattr(row, "business_role", None))`，
+    旧写法 `str(getattr(row, "business_role"` **0 处**）。
+  - **修复运行时生效（容器内只读直调，未打补丁、未写任何数据）**：`eligible_shop_keys` = **30**（修复前 0）；
+    文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48，zero_reason 消失）。
+  - **零数据写入复核（只读 SQL，行数 + 内容指纹 md5 部署前后逐项一致）**：
+    `finance.shop_profit_basis` 3 行（`c08623f5…`）、`finance.employee_labor_cost_allocations` 8 行（`6816ff71…`）、
+    `a_class.employee_shop_assignments` 2 行（`7a837d3e…`）、`a_class.shop_commission_config` 2 行（`6cc572ce…`）、
+    `a_class.operating_costs` 227 行（`bbc158bb…`）、`c_class.employee_commissions` 20 行（`39c02847…`，
+    **未落库，符合业务决定**）。
+  - **归因备注**：`a_class.shop_commission_config` 的整行 md5 在 v7.48.1 部署**之前**就变了
+    （`995a3786…` → `6cc572ce…`），但**业务字段指纹 `e7eb046b…` 与值完全没变**（两店 rate 仍是 1）
+    ⇒ 变的只是 `updated_at`（`2026-12-17 08:47:47Z` → `2026-12-18 03:53:47Z`），来源是
+    **业务在页面上点了一次「保存」**（北京时间 11:53:47），**不是部署写入**；
+    本次部署自身对该表的整行 md5 前后一致 ⇒ 零写入成立。
+  - **无迁移、无生产数据写入**；回滚 = 重新部署上一个 tag（v7.48.0）。

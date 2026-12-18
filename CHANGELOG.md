@@ -92,6 +92,52 @@ if normalize_enum_value(getattr(row, "business_role", None)) != "operating_store
   修复前 eligible=0 / 提成 0.00；按修好的判定 monkeypatch 后 eligible=30，
   文鹏 2026-11 `expected_commission=70.05`（两店 41.57 / 28.48，零提成原因消失）。
 
+### 七、生产发版与验收（2026-12-18 实测）
+
+**发版链**：提交 `7af30dee`（含 VERSION 升版）⇒ annotated tag `v7.48.1`
+⇒ 推 GitHub 触发部署 + 推 CNB 镜像（双镜像 tag 对象同为 `829254c6`）
+⇒ `sync_main_mirrors.ps1 -Sync`（双镜像 main 同为 `7af30dee`）。
+
+**流水线 run `50222757210` 全绿**：`Build and Push Images (Release Tag)` ✓ 7m48s、
+`Deploy to Production (Tag Release)` ✓ 4m54s。
+
+| 项 | 实测 |
+|---|---|
+| 容器 | 7 个全 healthy，应用容器镜像全 **v7.48.1**；容器内 `/app/VERSION` = v7.48.1 |
+| 内网 `/api/healthz/ready` | ready / **v7.48.1** / database=connected / dashboard=ready |
+| 公网 `https://www.xihong.site/api/healthz/ready` | HTTP 200 / **v7.48.1** |
+| 产物含修复 | `hr_income_calculation_service.py:322` = `normalize_enum_value(getattr(row, "business_role", None)) != "operating_store"`；旧的 `str(getattr(row, "business_role"` **0 处** |
+| 视图重建 | `rebuild_views_20261218_122304.log`：**成功 35 个，失败 0 个** |
+| nginx 5xx | 全量访问日志 **0 笔**（正确正则 `" 5[0-9][0-9] `） |
+
+**修复在生产运行时确认生效（容器内只读直调，未打补丁、未写任何数据）**
+
+```
+[eligible_shop_keys] count = 30                       ← 修复前是 0
+[preview] EMP260011 expected_commission = 70.05        ← 修复前是 0.00
+   - tiktok_my_dawie_mall_local | basis 138.57 | allocatable 138.57 | eligible True | est 41.57 | zero_reason None
+   - tiktok_my_flora_mall_local | basis  94.93 | allocatable  94.93 | eligible True | est 28.48 | zero_reason None
+```
+
+零提成原因「该店账号已停用或不是经营店铺，本月暂不参与提成」**已消失**。
+
+**零数据写入复核（只读 SQL：行数 + 内容指纹 md5，部署前后逐项一致）**
+
+| 表 | 行数 | md5（部署前 = 部署后） |
+|---|---|---|
+| `finance.shop_profit_basis` | 3 | `c08623f55def921af447e4614afc504e` |
+| `finance.employee_labor_cost_allocations` | 8 | `6816ff718be3588541cea0319d113c31` |
+| `a_class.employee_shop_assignments` | 2 | `7a837d3e117197d0a9c3b75bc80c95f4` |
+| `a_class.shop_commission_config` | 2 | `6cc572ce4138ca67b01b41224a52e35f`（业务字段 `e7eb046b…`） |
+| `a_class.operating_costs` | 227 | `bbc158bb013cec200c8b6f368b5c0eb2` |
+| `c_class.employee_commissions` | 20 | `39c0284757a5e6e55f8963e34402aeca`（**未落库，符合业务决定**） |
+
+**归因备注**：`a_class.shop_commission_config` 的整行 md5 在 v7.48.1 部署**之前**就变了
+（`995a3786…` → `6cc572ce…`），但**业务字段指纹 `e7eb046b…` 与值完全没变**
+（两店 rate 仍是 1）⇒ 变的只是 `updated_at`（`2026-12-17 08:47:47Z` → `2026-12-18 03:53:47Z`），
+来源是**业务在页面上点了一次「保存」**（北京时间 11:53:47），**不是部署写入**。
+本次部署自身对该表的整行 md5 前后一致 ⇒ 零写入成立。
+
 ## [v7.48.0] - 2026-12-18 - 店铺经营利润与当月总成本口径收敛：人力成本不再摊进店
 
 > **无数据库迁移、无生产数据写入**：本批是口径收敛 + 读路径重写 + 展示层简化。
