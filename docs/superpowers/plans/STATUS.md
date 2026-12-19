@@ -39,45 +39,37 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.48.1（2026-12-18）
+## 最新发布：v7.49.1（2026-12-19）
 
-- **有效经营店铺判定修正：枚举比较恒假 ⇒ 预计提成恒为 0**
-  - **现象**：归属页 2026-11 tiktok `FIORO_MY` 一行自相矛盾 —— 店铺经营利润 ¥138.57 / 可分配利润 ¥138.57 /
-    可分配率 100% / 提成比 30%，**预计提成却是 ¥0.00**（状态「已分配 · 待补数据」）。
-  - **根因**：`_load_eligible_shop_keys()`（有效经营店铺的**唯一判定**）的 Python 侧二次判定写成
-    `str(getattr(row, "business_role", "")) != "operating_store"`；`business_role` 是 `SAEnum` 列，
-    ORM 返回枚举成员，而 Python 3.11 下 `str(枚举成员)` = `'ShopAccountBusinessRole.operating_store'`
-    ⇒ **永远不相等** ⇒ 18 家有效经营店铺被**全部**判成无效 ⇒ 每家店 `shop_eligible=false`
-    ⇒ 结算预览把可分配利润与预计提成**强制归零**，零提成原因统一报「该店账号已停用或不是经营店铺」——
-    而店一直启用着、角色一直是 `operating_store`。
-  - **不是没规矩，是绕过既有 SSOT**：同一个坑 2026-11-07 已在 `shop_identity_reconciliation_service` 踩过，
-    `modules/core/validators.py::normalize_enum_value`（文档：「凡是读取 SAEnum 列做比较的地方都必须经过本函数」）
-    就是那次的产物 ⇒ 本次改回走 SSOT：`normalize_enum_value(getattr(row, "business_role", None))`。
-  - **生产实测**：修复前 eligible = **0**（库里明明有 18 条 `enabled=true + operating_store`）、提成 ¥0.00；
-    修复后 eligible = **30**、文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48，零提成原因消失）。
-  - **改动只有一处比较** + 新增守护 `backend/tests/test_enum_comparison_guard.py`（6 例）：
-    喂**真枚举成员**断言店被保留（行为断言，不只 grep 源码）；断言 `str(枚举成员) != 枚举值`；
-    断言该函数必须引用 `normalize_enum_value`；**全仓扫描**禁止再出现 `str(getattr(..., "business_role", ...))`
-    式比较（实测全仓仅此一处违规）。
-  - **历史月份不回填落库**（业务 2026-12-18 决定）：`c_class.employee_commissions` 里 2026-11 提成仍是旧值 0.00；
-    页面显示的是**实时算**的数，**实发以月结刷新为准** ⇒ 页面与结果表暂时不一致是有意为之。
-  - **「待补数据」标签仍在**：`pending_store_performance`（店铺绩效/赛马未算），只影响**绩效工资**、不影响提成金额
-    （提成零系数）⇒ 记 V2。
-  - **验证**：新增守护 6 例全过；提成链路相关回归 68 例全过；pytest 全量 **6565 passed / 1 failed / 8 skipped**
-    （比 v7.48.0 多 6 例 = 新增守护，**失败集与改动前完全相同**：仍是 `test_hr_performance_adjustment_frontend_contract.py`
-    那盏改动前既有红灯）；ruff 全过；`verify_architecture_ssot.py` 4/4 PASS；`verify_team_skills_sync.py` 一致。
-  - **无迁移、无生产数据写入**；回滚 = 重新部署上一个 tag（v7.48.0）。
-  - **生产已发版并验收（2026-12-18 实测）**：run `50222757210` 全绿（Build 7m48s / Deploy 4m54s）；
-    7 容器全 healthy、镜像全 **v7.48.1**、内外网 `/api/healthz/ready` = ready / v7.48.1；视图重建 35 成功 0 失败；
-    nginx 全量访问日志 **0 笔 5xx**；产物含修复（`hr_income_calculation_service.py:322` 是
-    `normalize_enum_value(getattr(row, "business_role", None))`，旧写法 **0 处**）。
-  - **修复运行时生效（容器内只读直调）**：`eligible_shop_keys` = **30**（修复前 0）；
-    文鹏 2026-11 `expected_commission = 70.05`（41.57 + 28.48），零提成原因「该店账号已停用或不是经营店铺」已消失。
-  - **零数据写入复核**：6 张表行数与内容 md5 部署前后逐字节一致（含 `c_class.employee_commissions` 20 行
-    `39c02847…` 未变 ⇒ 符合「历史月份先不落库」）。⚠️ 归因：`a_class.shop_commission_config` 的整行 md5
-    在**部署之前**就变了（`995a3786…`→`6cc572ce…`），但业务字段指纹 `e7eb046b…` 与值完全没变
-    ⇒ 只是 `updated_at` 被业务在页面上点「保存」刷新（北京时间 11:53:47），**不是部署写入**。
-  - **上一版 v7.48.0**（店铺经营利润与当月总成本口径收敛）已上线并验收，证据见 archive。
+- **积压模块退役的监控尾巴：清掉僵尸登记行（3 条假警报）**
+  - **现象（v7.49.0 上线后实测发现）**：旧积压三视图已下线，但监控表里还留着登记行 ——
+    `ops.data_freshness_log` 3 行、`ops.data_lineage_registry` 7 条血缘边。
+    `/api/data-pipeline/freshness` 会实时核对对象存在性 ⇒ 数据监控页出现 **3 条假警报**
+    （视图是我们主动下线的，不是异常）；血缘页出现指向不存在对象的边。
+  - **根因**：模块退役只做了「删视图」，没做「清监控登记」。
+    沿用 `20261104`（滞销清理排名模块下线）的口径：**模块退役必须连监控行一起清**。
+  - **改动**：新增迁移 `current_schema_20261248_cleanup_backlog_monitoring_rows`
+    （清 freshness 3 行 + lineage 7 行；其它目标一行不动；清理清单与 `20261247` 的
+    下线清单由守护锁成同一份）；新增守护
+    `backend/tests/test_inventory_backlog_monitoring_cleanup.py`（5 例，含真库行为）。
+    downgrade 不可逆（监控行是运行期记账，恢复即制造编造的监控状态）。
+  - **本地真库实跑**：`alembic upgrade head` ⇒ 3 个旧视图消失、freshness 僵尸行 3→0、
+    lineage 僵尸边 7→0。
+  - **上一版 v7.49.0**（库存积压与滞销风险模块重建）已上线并验收，证据见 archive。
+- **v7.49.0 主改动（2026-12-19 上线并验收通过）**
+  - 流水线 run 50460434202 全绿；7 容器全 healthy，镜像全 v7.49.0，
+    内外网 `/api/healthz/ready` = ready / v7.49.0 / database=connected / dashboard=ready；
+    `deploy-logs` 只有**一个**新批次 20261219_154431；视图重建成功 33 个 / 失败 0 个。
+  - 旧三视图 `to_regclass` 全为 None；新视图定义带 `platform_as_of`、不带
+    `snapshot_date` / `days_since_restock`。
+  - 运行时直调（容器内只读，未写任何数据）：511 行 / 506 SKU / 总货值 ¥231,832.19；
+    五档 active ¥225,014.19（97.06%，500 SKU）/ light ¥6,818.00（2.94%，6 SKU）/ 其余 0；
+    **五档货值之和 = 总货值 ✓、五档 SKU 数之和 = 总 SKU 数 ✓**。
+  - nginx 全量访问日志 0 笔 5xx。
+  - **生产实测的重要发现**：库存快照是**月度**采集（11-01 快照于 11-14 入库），
+    旧口径用数据库当天当基准日会把停更的 35 天**凭空算成库龄**
+    （≥60 天 SKU：旧口径 274 个 / ¥135,484.39 ⇒ 新口径 6 个 / ¥6,818.00）——
+    旧卡片里「大量积压」的大部分是**口径产物**，不是业务恶化。
 
 ## 已知未落地项
 

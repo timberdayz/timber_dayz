@@ -1,4 +1,53 @@
 # Changelog - 西虹 ERP 系统
+## [v7.49.1] - 2026-12-19 - 积压模块退役的监控尾巴：清掉僵尸登记行（3 条假警报）
+
+> **数据库迁移**：新增一条迁移 current_schema_20261248_cleanup_backlog_monitoring_rows，
+> 只删**监控表里的登记行**，**不碰任何业务数据**。
+> **页面数字不变**：看板与库存概览页的数字与 v7.49.0 完全一致。
+> 回滚 = 重新部署上一个 tag（v7.49.0）。
+
+### 一、现象（v7.49.0 上线后实测发现）
+
+旧积压三视图已在 v7.49.0 下线，但**监控表里的登记行没跟着清**：
+
+- `ops.data_freshness_log` 3 行 —— `/api/data-pipeline/freshness` 会**实时核对对象
+  是否还存在**，把这 3 个目标标成 `status=missing` ⇒ 数据监控页出现 **3 条假警报**
+  （视图是我们主动下线的，不是异常）；
+- `ops.data_lineage_registry` 7 条血缘边 ⇒ 血缘页出现指向不存在对象的边。
+
+### 二、根因
+
+模块退役只做了「删视图」，没做「清监控登记」。
+沿用 `20261104`（滞销清理排名模块下线）的口径：**模块退役必须连监控行一起清**，
+否则「退役」只做了一半。
+
+### 三、这次改了什么
+
+- 新增迁移 `20261248_cleanup_backlog_monitoring_rows`：
+  - `ops.data_freshness_log`：删 `target_name` 命中三个已下线视图的行（生产 3 条）；
+  - `ops.data_lineage_registry`：删 `target_name` **或** `source_name` 命中的行（生产 7 条）。
+  - 迁移里的清理清单与 `20261247` 的下线清单**逐条一致**（守护测试断言，
+    不允许两份各写一份）。
+  - 其它目标（`mart.inventory_backlog_current` 等）**一行不动**。
+- 新增守护 `backend/tests/test_inventory_backlog_monitoring_cleanup.py`（5 例）：
+  清理清单与下线清单一致 / 链在 20261247 之后 / 两张监控表都覆盖 /
+  旧三视图不再登记在刷新注册表 / **真库行为**（僵尸行被删、活着的行不动）。
+- downgrade 不可逆：监控行是运行期记账，恢复即制造**编造的监控状态**
+  （与 `20261243` 同一原则：不恢复编造的数字）。
+
+### 四、顺带实测到并记录的两件事（**不是本批要修的**）
+
+1. **库龄基准日换成平台水位线后，积压档位会明显变小 —— 这是修正，不是丢数。**
+   生产实测（2026-12-19）：同一批 506 个 SKU，用**数据库当天**当基准日会有
+   **274 个 SKU / ¥135,484.39** 落进「≥60 天」档；用**平台采集水位线**
+   （2026-11-14）则只有 **6 个 SKU / ¥6,818.00**。
+   差的那 35 天是**旧口径自己造出来的**：库存快照是月度采集
+   （2026-11-01 快照于 11-14 入库、2026-10-01 快照于 11-05 入库），
+   用数据库当天当基准日等于把「采集停更的这段时间」凭空算成库龄。
+   ⇒ 旧卡片里「大量积压」里的大部分是**口径产物**，不是业务恶化。
+2. **库存采集是月度节奏**，平台水位线天然滞后日历 1~1.5 个月；
+   积压卡现在会显示「数据截至 2026-11-14」—— 采集停更与否请另立事项排查。
+
 ## [v7.49.0] - 2026-12-19 - 库存积压与滞销风险模块重建：口径收敛为「状态层 + 唯一实现」
 
 > **数据库迁移**：新增一条迁移 current_schema_20261247_drop_legacy_inventory_backlog_views，
@@ -54,6 +103,31 @@ snapshot_date BETWEEN 起 AND 止 ⇒ **只剩「本期恰好被重新采到过�
 pi.sku_clearance_ranking_module.sql）。改它们会改动**最低售价的输入** ⇒ 可能触发调价通知 ⇒
 需要业务单独签字。本次只由门禁把它们**冻结**（例外清单只许缩短，不许增长）。
 计划见 docs/superpowers/plans/2026-12-19-inventory-backlog-ssot-rebuild.md。
+
+### 六、生产部署与验收（2026-12-19 实测）
+
+- **流水线**：GitHub Actions `deploy-production.yml` run **50460434202** 全绿
+  —— Validate Data Flow (Release Gate) ✓ 1m31s / Build and Push Images ✓ 6m23s /
+  Deploy to Production (Tag Release) ✓ 5m04s。
+- **容器**：7 个全 healthy，应用容器镜像全 **v7.49.0**，容器内 `/app/VERSION` = v7.49.0；
+  内外网 `/api/healthz/ready` = `ready` / `v7.49.0` / `database=connected` / `dashboard=ready`。
+- **单批次**：`deploy-logs` 只有**一个**新批次 `20261219_154431`（上一版是 20261218_122304）。
+- **视图重建**：`rebuild_views_20261219_154431.log` —— **成功 33 个 / 失败 0 个**，
+  重建清单含 `mart.inventory_backlog_current`。
+- **旧资产已下线**：`mart.inventory_backlog_base` / `api.business_overview_inventory_backlog_module`
+  / `api.inventory_backlog_summary_module` 的 `to_regclass` 全部为 `None`；
+  新视图存在，且其定义**带** `platform_as_of`、**不带** `snapshot_date` /
+  `days_since_restock`（纪律在生产成立）。
+- **运行时直调（容器内只读直调，未打补丁、未写任何数据）**：
+  511 行 / 506 个 SKU / 总货值 **¥231,832.19**；五档
+  `active ¥225,014.19（97.06%，500 SKU）` / `light ¥6,818.00（2.94%，6 SKU）` /
+  `mid 0` / `deep 0` / `unknown 0`；
+  **五档货值之和 = 总货值 ✓**、**五档 SKU 数之和 = 总 SKU 数 ✓**（可加性在生产成立）。
+- **榜单**：SKU 级、按积压金额降序（Top1 `HKR-2260-white-035` ¥6,358.00 / 库龄 61 天 / 2 个仓）。
+- **门槛唯一来源核对**：生产 `finance.sku_pricing_policies` = 4 行
+  （0/60/90/120，全部 active）⇒ 派生出 3 个滞销门槛 (60, 90, 120)，与实现断言一致。
+- **nginx**：全量访问日志 **0 笔 5xx**。
+- **本地库实证（发版前）**：509 行 / 504 SKU / 总货值 ¥230,105.61，五档可加成立。
 
 ## [v7.48.1] - 2026-12-18 - 有效经营店铺判定修正：枚举比较恒假导致预计提成恒为 0
 
