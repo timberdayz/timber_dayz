@@ -56,6 +56,15 @@ RESTOCK_TIER_ORDER: tuple[str, ...] = (
     RESTOCK_TIER_DEEP,
 )
 
+#: 汇总分组的固定顺序 = 4 个档位 + 「不可算」。
+#:
+#: 为什么「不可算」是一档而不是被丢掉
+#: ---------------------------------
+#: 「算不出库龄」的行**有货值**（它确实压在仓里），把它从总数里剔除，
+#: 就会出现「各档加起来 ≠ 总库存价值」—— 卡片自己跟自己打架。
+#: 所以它单独一档，五档互斥可加。
+RESTOCK_BUCKET_ORDER: tuple[str, ...] = RESTOCK_TIER_ORDER + (RESTOCK_TIER_UNKNOWN,)
+
 #: 业务定价档位表（``finance.sku_pricing_policies``）的门槛序列：
 #: 基础档 0 + 三个滞销门槛。**必须与 ``RESTOCK_TIER_THRESHOLDS`` 同源**。
 RESTOCK_POLICY_THRESHOLDS: tuple[int, ...] = (0,) + RESTOCK_TIER_THRESHOLDS
@@ -152,11 +161,33 @@ def restock_tier_key_for_threshold(
     return keys[index]
 
 
+def build_tier_labels(
+    thresholds: Iterable[int] = RESTOCK_TIER_THRESHOLDS,
+) -> dict[str, str]:
+    """档位展示文案**由门槛动态生成**。
+
+    业务把门槛从 60/90/120 改成 45/90/150 时，文案必须跟着变 ——
+    否则分类按 45、卡片仍写「压60-90天」，同一张卡自相矛盾。
+    """
+    bounds = sorted(int(t) for t in thresholds)
+    if len(bounds) != len(RESTOCK_TIER_THRESHOLDS):
+        # 门槛数量不对 ⇒ 唯一实现对不上 ⇒ 交给调用方抛错，这里不猜。
+        return dict(RESTOCK_TIER_LABELS)
+    labels = {
+        RESTOCK_TIER_ACTIVE: RESTOCK_TIER_LABELS[RESTOCK_TIER_ACTIVE],
+        RESTOCK_TIER_UNKNOWN: RESTOCK_TIER_LABELS[RESTOCK_TIER_UNKNOWN],
+        RESTOCK_TIER_LIGHT: f"压{bounds[0]}-{bounds[1]}天",
+        RESTOCK_TIER_MID: f"压{bounds[1]}-{bounds[2]}天",
+        RESTOCK_TIER_DEEP: f"压{bounds[2]}天以上",
+    }
+    return labels
+
+
 def build_restock_tier_buckets(
     rows: Iterable[dict],
     thresholds: Iterable[int] = RESTOCK_TIER_THRESHOLDS,
 ) -> dict:
-    """按**业务定价档位**分组汇总（互斥 4 档，SKU 级）。
+    """按**业务定价档位**分组汇总（4 档 + 不可算，SKU 级）。
 
     为什么是 SKU 级
     --------------
@@ -179,6 +210,14 @@ def build_restock_tier_buckets(
     每个 bucket：``{tier, label, threshold_days, value, row_count, sku_count}``。
     """
     bounds = sorted(int(t) for t in thresholds)
+    labels = build_tier_labels(bounds)
+    bucket_thresholds: dict[str, Optional[int]] = {
+        RESTOCK_TIER_ACTIVE: 0,
+        RESTOCK_TIER_LIGHT: bounds[0] if len(bounds) > 0 else None,
+        RESTOCK_TIER_MID: bounds[1] if len(bounds) > 1 else None,
+        RESTOCK_TIER_DEEP: bounds[2] if len(bounds) > 2 else None,
+        RESTOCK_TIER_UNKNOWN: None,
+    }
 
     # SKU 级聚合：库龄 = 各仓最长（只算还有可售库存的仓）
     sku_rows: dict[tuple[str, str], list[dict]] = {}
@@ -199,13 +238,13 @@ def build_restock_tier_buckets(
     tier_of_sku: dict[str, dict] = {
         tier: {
             "tier": tier,
-            "label": RESTOCK_TIER_LABELS[tier],
-            "threshold_days": threshold,
+            "label": labels[tier],
+            "threshold_days": bucket_thresholds[tier],
             "value": 0.0,
             "row_count": 0,
             "sku_count": 0,
         }
-        for tier, threshold in zip(RESTOCK_TIER_ORDER, RESTOCK_POLICY_THRESHOLDS)
+        for tier in RESTOCK_BUCKET_ORDER
     }
 
     unknown_row_count = 0
@@ -215,17 +254,17 @@ def build_restock_tier_buckets(
         tier = classify_restock_tier(sku_days, thresholds=bounds)
         sku_value = sum(_to_float_or_zero(row.get("inventory_value")) for row in group)
         if tier == RESTOCK_TIER_UNKNOWN:
-            # 「算不出库龄」**不得**回落活跃 —— 单独计数，让缺失在数据上可见。
+            # 「算不出库龄」**不得**回落活跃 —— 单独一档，让缺失在数据上可见，
+            # 同时保证「五档货值之和 == 总货值」。
             unknown_row_count += len(group)
             unknown_sku_count += 1
-            continue
         bucket = tier_of_sku[tier]
         bucket["value"] += sku_value
         bucket["row_count"] += len(group)
         bucket["sku_count"] += 1
 
     buckets = []
-    for tier in RESTOCK_TIER_ORDER:
+    for tier in RESTOCK_BUCKET_ORDER:
         bucket = tier_of_sku[tier]
         buckets.append(
             {
@@ -238,11 +277,25 @@ def build_restock_tier_buckets(
             }
         )
 
+    # 自检：各档必须互斥可加 —— 对不上就是口径分叉，**立刻暴露，不静默放过**。
+    bucket_value = round(sum(float(b["value"]) for b in buckets), 2)
+    if abs(bucket_value - round(total_value, 2)) > 0.05:
+        raise ValueError(
+            f"档位货值之和 {bucket_value} 与总货值 {round(total_value, 2)} 对不上 —— "
+            "分档口径分叉了"
+        )
+    bucket_sku_count = sum(int(b["sku_count"]) for b in buckets)
+    if bucket_sku_count != len(sku_rows):
+        raise ValueError(
+            f"档位 SKU 数之和 {bucket_sku_count} 与总 SKU 数 {len(sku_rows)} 对不上 —— "
+            "分档口径分叉了"
+        )
+
     return {
         "buckets": buckets,
         "total_value": round(total_value, 2),
         "total_quantity": int(total_quantity),
-        "total_row_count": int(total_row_count),
+        "total_row_count": total_row_count,
         "total_sku_count": len(sku_rows),
         "unknown_row_count": int(unknown_row_count),
         "unknown_sku_count": int(unknown_sku_count),

@@ -26,20 +26,14 @@ logger = logging.getLogger(__name__)
 
 
 # ── 积压资产组 ──────────────────────────────────────────────────────────
-# ⚠️ `mart.inventory_backlog_base` 删列 → 必须 DROP 重建 → DROP 会**连带删掉**
-#    它的下游 api 视图。bootstrap / 采集后刷新 / 安全网自愈 **三条路径**
-#    都会重建基表，而每条路径只重建「自己计划里列出来的」目标 →
-#    少列一个下游就少重建一个（表现为「跑完了，但某个视图 missing」）。
+# 2026-12-19：积压事实层重建为 ``mart.inventory_backlog_current``
+# （只读状态层，无日期口径）。旧的三视图（``mart.inventory_backlog_base``
+# + 两个 api 视图）已下线，**不再登记**。
 #
-#    → 正解：**基表与它的全部下游必须放在同一个模块里**，且该模块列全下游。
-#      business_overview 不持有积压视图 → 它的运行不会碰基表；
-#      inventory_backlog = 积压资产组 → 重建基表时下游一起重建回来。
-#
-# 前端 `blocked` 同时检查两个模块 → 业务概览的「库存积压」面板照样受保护。
+# ⚠️ 仍然是「基表与它的全部下游必须放在同一个模块里」这条不变式：
+#    积压资产组 = 事实层 + SKU 级滞销清单。
 _INVENTORY_BACKLOG_ASSET_GROUP = [
-    "mart.inventory_backlog_base",
-    "api.business_overview_inventory_backlog_module",
-    "api.inventory_backlog_summary_module",
+    "mart.inventory_backlog_current",
     # SKU 级滞销清单（判据来自状态层）—— 缺了它，新环境/部署就没有这个视图
     "api.sku_clearance_ranking_module",
 ]

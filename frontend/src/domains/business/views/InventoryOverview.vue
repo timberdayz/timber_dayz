@@ -19,9 +19,10 @@
 
     <!-- 2026-11-29：库龄分档改成**业务定价档位**（0/60/90/120），
          与看板汇总卡、商品中心定价档同一套；旧的 30/90/180 自造分档不再展示
-         （30~90 天整段无档 ⇒ 那段 SKU 在这里看不见）。 -->
+         （30~90 天整段无档 ⇒ 那段 SKU 在这里看不见）。
+         2026-12-19：档位完全由后端下发（含「不可算」一档），前端不再自带副本。 -->
     <el-row :gutter="20" class="stats-row">
-      <el-col :span="6" v-for="tier in restockTiers" :key="tier.tier">
+      <el-col :span="4" v-for="tier in restockTiers" :key="tier.tier">
         <el-card><el-statistic :title="`${tier.label}SKU`" :value="tier.sku_count" /></el-card>
       </el-col>
     </el-row>
@@ -157,26 +158,16 @@ const stats = reactive({
   platform_breakdown: []
 })
 
-// 展示层兜底档位（后端没给 restock_tiers 时的空壳）
-const INVENTORY_TIER_FALLBACK = [
-  { tier: 'active', label: '活跃' },
-  { tier: 'light', label: '压60-90天' },
-  { tier: 'mid', label: '压90-120天' },
-  { tier: 'deep', label: '压120天以上' }
-]
-
-const restockTiers = computed(() => {
-  const source = Array.isArray(stats.restock_tiers) ? stats.restock_tiers : []
-  const byTier = new Map(source.map((item) => [item.tier, item]))
-  return INVENTORY_TIER_FALLBACK.map((base) => {
-    const hit = byTier.get(base.tier) || {}
-    return {
-      ...base,
-      sku_count: Number(hit.sku_count || 0),
-      value: Number(hit.value || 0)
-    }
-  })
-})
+// 档位：**后端给什么就渲染什么**（2026-12-19）。
+// 前端不再自带门槛/文案副本 —— 业务改档位表时，这里必须自动跟随。
+const restockTiers = computed(() =>
+  (Array.isArray(stats.restock_tiers) ? stats.restock_tiers : []).map((bucket) => ({
+    tier: bucket.tier,
+    label: bucket.label,
+    sku_count: Number(bucket.sku_count || 0),
+    value: Number(bucket.value || 0)
+  }))
+)
 
 const loadSummary = async () => {
   const response = await inventoryOverviewApi.getSummary({

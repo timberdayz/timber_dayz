@@ -22,6 +22,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 from backend.models.database import AsyncSessionLocal
+from backend.schemas.inventory_backlog import InventoryBacklogResponse
 from backend.services.data_pipeline.dashboard_bootstrap import (
     DASHBOARD_ASSET_AVAILABLE_STATUSES,
     inspect_dashboard_assets,
@@ -1199,33 +1200,41 @@ async def get_business_overview_traffic_ranking_postgresql(
         )
 
 
-@router.get("/business-overview/inventory-backlog")
+@router.get(
+    "/business-overview/inventory-backlog",
+    response_model=InventoryBacklogResponse,
+)
 async def get_business_overview_inventory_backlog_postgresql(
     request: Request,
-    days: Optional[int] = Query(30, description="minimum turnover days"),
-    limit: int = Query(20, ge=1, le=200, description="row limit"),
-    granularity: Optional[str] = Query(None, description="daily/weekly/monthly"),
-    date: Optional[str] = Query(None, description="anchor date"),
+    limit: int = Query(20, ge=1, le=200, description="top list limit"),
 ):
     try:
         await _require_dashboard_assets_ready(request)
-        params = {
-            "days": days,
-            "limit": limit,
-            "granularity": granularity,
-            "date": date,
-        }
-        cache_params = _normalize_cache_params(params)
+        # 2026-12-19：积压是「此刻的状态」⇒ **期间参数一律拒收**。
+        # 旧实现把 snapshot_date 当期间键，接口一按月筛选就只剩
+        # 「本期恰好被重新采到过的行」⇒ 整张卡塌成 0 行 / 0 SKU / ¥0.00。
+        forbidden = sorted(
+            {"granularity", "date", "days"} & set(request.query_params.keys())
+        )
+        if forbidden:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "库存积压是当前状态指标，不接受期间参数",
+                    "params": forbidden,
+                },
+            )
+        cache_params = _normalize_cache_params({"limit": limit})
 
         async def _produce_payload():
             service = get_postgresql_dashboard_service()
-            result = await service.get_business_overview_inventory_backlog(
-                min_days=days or 30,
-                limit=limit,
-                granularity=granularity,
-                target_date=date,
+            result = await service.get_business_overview_inventory_backlog(limit=limit)
+            # ⚠️ 本路由返回 JSONResponse ⇒ FastAPI **不会**自动套 response_model
+            #    ⇒ 在这里显式校验，契约才真的生效。
+            typed = InventoryBacklogResponse.model_validate(result)
+            return json.loads(
+                success_response(data=typed.model_dump(mode="json")).body.decode()
             )
-            return json.loads(success_response(data=result).body.decode())
 
         payload, cache_status = await _resolve_cached_payload(
             request,

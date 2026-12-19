@@ -42,6 +42,17 @@ async def test_dashboard_online_query_policy_forbids_raw_sources(monkeypatch):
     async def fake_load_active_employee_count(_period_key):
         return 0
 
+    async def fake_load_active_policies(_session):
+        return [
+            {"min_restock_days": 0, "tier_label": "日常"},
+            {"min_restock_days": 60, "tier_label": "库龄≥60天"},
+            {"min_restock_days": 90, "tier_label": "库龄≥90天"},
+            {"min_restock_days": 120, "tier_label": "库龄≥120天"},
+        ]
+
+    async def fake_load_backlog_rows(_session):
+        return []
+
     monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
     monkeypatch.setattr(
         service,
@@ -50,6 +61,16 @@ async def test_dashboard_online_query_policy_forbids_raw_sources(monkeypatch):
     )
     monkeypatch.setattr(
         service, "_load_active_employee_count", fake_load_active_employee_count
+    )
+    # 积压走状态层事实视图（mart.inventory_backlog_current），不走 raw/semantic 源；
+    # 这里替换掉取数与档位表读取，避免测试依赖真实库。
+    monkeypatch.setattr(
+        "backend.services.postgresql_dashboard_service.load_active_policies",
+        fake_load_active_policies,
+    )
+    monkeypatch.setattr(
+        "backend.services.postgresql_dashboard_service.load_backlog_rows",
+        fake_load_backlog_rows,
     )
 
     # Business overview (homepage/secondary)
@@ -63,9 +84,8 @@ async def test_dashboard_online_query_policy_forbids_raw_sources(monkeypatch):
     await service.get_business_overview_traffic_ranking(
         granularity="monthly", target_date="2026-04-01", dimension="pv", platform=None
     )
-    await service.get_business_overview_inventory_backlog(
-        min_days=45, limit=20, granularity="monthly", target_date="2026-04-01"
-    )
+    # 2026-12-19：积压是当前状态指标，不再接受期间参数
+    await service.get_business_overview_inventory_backlog(limit=20)
 
     forbidden = (
         "raw_data->>",

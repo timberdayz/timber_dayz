@@ -156,10 +156,8 @@ PIPELINE_DEPENDENCIES: dict[str, list[str]] = {
     "mart.inventory_age_current": ["mart.inventory_age_history"],
     "mart.inventory_current": ["semantic.fact_inventory_snapshot_mv"],
     "mart.inventory_state": ["semantic.fact_inventory_snapshot_mv"],
-    "mart.inventory_backlog_base": [
-        "mart.inventory_snapshot_latest",
-        "mart.inventory_state",
-    ],
+    # 2026-12-19：积压重建后的**当前状态**事实层（只读状态层，无日期口径）。
+    "mart.inventory_backlog_current": ["mart.inventory_state"],
     "mart.spu_operating_current": ["mart.inventory_age_current"],
     "mart.shop_month_labor_cost": [],
     "api.business_overview_kpi_module": ["mart.platform_month_kpi"],
@@ -186,8 +184,6 @@ PIPELINE_DEPENDENCIES: dict[str, list[str]] = {
         "mart.shop_week_kpi",
         "mart.shop_month_kpi",
     ],
-    "api.business_overview_inventory_backlog_module": ["mart.inventory_backlog_base"],
-    "api.inventory_backlog_summary_module": ["mart.inventory_backlog_base"],
     "api.inventory_age_list_module": ["mart.inventory_age_current"],
     "api.inventory_age_summary_module": ["mart.inventory_age_current"],
     "api.business_overview_operational_metrics_module": [
@@ -244,7 +240,7 @@ SQL_TARGET_PATHS: dict[str, str] = {
     "mart.inventory_age_current": "sql/mart/inventory_age_current.sql",
     "mart.inventory_current": "sql/mart/inventory_current.sql",
     "mart.inventory_state": "sql/mart/inventory_state.sql",
-    "mart.inventory_backlog_base": "sql/mart/inventory_backlog_base.sql",
+    "mart.inventory_backlog_current": "sql/mart/inventory_backlog_current.sql",
     "mart.spu_operating_current": "sql/mart/spu_operating_current.sql",
     "mart.shop_month_labor_cost": "sql/mart/shop_month_labor_cost.sql",
     "api.business_overview_kpi_module": "sql/api_modules/business_overview_kpi_module.sql",
@@ -253,8 +249,6 @@ SQL_TARGET_PATHS: dict[str, str] = {
     "api.business_overview_shop_racing_monthly_module": "sql/api_modules/business_overview_shop_racing_monthly_module.sql",
     "api.business_overview_shop_racing_module": "sql/api_modules/business_overview_shop_racing_module.sql",
     "api.business_overview_traffic_ranking_module": "sql/api_modules/business_overview_traffic_ranking_module.sql",
-    "api.business_overview_inventory_backlog_module": "sql/api_modules/business_overview_inventory_backlog_module.sql",
-    "api.inventory_backlog_summary_module": "sql/api_modules/inventory_backlog_summary_module.sql",
     "api.inventory_age_list_module": "sql/api_modules/inventory_age_list_module.sql",
     "api.inventory_age_summary_module": "sql/api_modules/inventory_age_summary_module.sql",
     "api.business_overview_operational_metrics_module": "sql/api_modules/business_overview_operational_metrics_module.sql",
@@ -467,14 +461,12 @@ def _extra_targets_for_refresh_domain(domain: str) -> list[str]:
             "api.business_overview_shop_racing_monthly_module",
         ]
     if domain == "inventory":
-        # ⚠️ 这三个 api 视图都依赖 `mart.inventory_backlog_base`，
-        #    而基表删列 → 必须 DROP 重建 → DROP 会连带删掉这三个下游。
-        #    refresh pipeline 只重建列出来的目标 → 少列一个就少重建一个，
-        #    表现为「采集跑完，业务概览的积压视图突然 missing」。
-        #    → 三个全带。
+        # 2026-12-19：积压事实层重建为「只读状态层」的当前状态视图，
+        # 旧的三视图（inventory_backlog_base + 2 个 api 视图）已下线。
+        # 这两个目标必须**全带**：refresh pipeline 只重建列出来的目标，
+        # 少列一个就少重建一个（表现为「采集跑完，积压视图突然 missing」）。
         return [
-            "api.business_overview_inventory_backlog_module",
-            "api.inventory_backlog_summary_module",
+            "mart.inventory_backlog_current",
             "api.sku_clearance_ranking_module",
         ]
     return []

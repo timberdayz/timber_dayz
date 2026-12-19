@@ -25,7 +25,9 @@ test('BusinessOverview operational metrics use month semantics in UI and API', (
 
 test('BusinessOverview API helper serializes KPI granularity/date', () => {
   assert.equal(apiSource.includes("if (params.granularity) queryParams.append('granularity', params.granularity)"), true)
-  assert.equal(apiSource.includes("if (params.date) queryParams.append('date', params.date)"), true)
+  // KPI 的期间键是 period_key（2026-12-19：积压接口不再用 date，
+  // 积压是「此刻的状态」⇒ 见 businessOverviewBoardLimits.test.mjs）
+  assert.equal(apiSource.includes("if (params.period_key) queryParams.append('period_key', params.period_key)"), true)
 })
 
 test('BusinessOverview top refresh tolerates partial module failures', () => {

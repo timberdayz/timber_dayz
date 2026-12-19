@@ -2565,10 +2565,9 @@ export default {
 
   async getBusinessOverviewInventoryBacklog(params = {}) {
     const queryParams = new URLSearchParams()
-    if (params.days) queryParams.append('days', params.days)
+    // 2026-12-19：积压是「当前状态」指标，只接受 limit；
+    // 期间参数（days/granularity/date）会被后端 422 拒收。
     if (params.limit) queryParams.append('limit', params.limit)
-    if (params.granularity) queryParams.append('granularity', params.granularity)
-    if (params.date) queryParams.append('date', params.date)
     const queryString = queryParams.toString()
     return await this._get(
       `/dashboard/business-overview/inventory-backlog${

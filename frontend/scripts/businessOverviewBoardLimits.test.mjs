@@ -13,9 +13,18 @@ test('business overview inventory backlog api helper serializes limit', () => {
 
 test('BusinessOverview requests dashboard-sized stagnant board payloads', () => {
   assert.equal(viewSource.includes('api.getBusinessOverviewInventoryBacklog({'), true)
-  assert.equal(viewSource.includes('limit: 20,'), true)
-  assert.equal(viewSource.includes('granularity: globalGranularity.value'), true)
-  assert.equal(viewSource.includes('date: targetDate || undefined'), true)
+  assert.equal(viewSource.includes('limit: 20'), true)
+  // 2026-12-19：积压是「此刻的状态」⇒ **不再传期间参数**
+  // （旧实现把库存快照的采集日当期间键，一按月筛就只剩本期重采过的行 ⇒ 整张卡塌成 0）
+  // ⚠️ 这里**不能**对全文件断言 granularity/date 不存在 —— 别的模块（流量排名等）
+  // 仍然要用全局日期。积压调用块内部的断言见
+  // tests/businessOverviewInventoryBacklogUi.test.mjs。
+  const backlogCall = viewSource.match(
+    /getBusinessOverviewInventoryBacklog\(\{([\s\S]*?)\}\)/
+  )
+  assert.equal(backlogCall !== null, true)
+  assert.equal(backlogCall[1].includes('granularity'), false)
+  assert.equal(backlogCall[1].includes('date'), false)
 })
 
 test('BusinessOverview no longer ships the retired clearance ranking board', () => {

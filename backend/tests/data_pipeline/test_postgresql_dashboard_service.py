@@ -9,7 +9,6 @@ import backend.services.postgresql_dashboard_service as dashboard_service_module
 from backend.services.postgresql_dashboard_service import (
     PostgresqlDashboardService,
     get_postgresql_dashboard_service,
-    rank_inventory_backlog_rows,
     reduce_business_overview_comparison_rows,
     reduce_business_overview_kpi_rows,
     rank_shop_racing_rows,
@@ -556,125 +555,95 @@ async def test_load_active_employee_count_returns_zero_when_employee_table_missi
 
 
 @pytest.mark.asyncio
-async def test_postgresql_dashboard_service_inventory_backlog_honors_limit(monkeypatch):
-    service = PostgresqlDashboardService()
-
-    async def fake_summary():
-        return {"total_value": 1000}
-
-    async def fake_ranked_rows(
-        *, source_table, min_days, limit, period_start=None, period_end=None
-    ):
-        assert source_table == "api.business_overview_inventory_backlog_module"
-        assert min_days == 30
-        return [{"rank": index} for index in range(1, limit + 1)]
-
-    monkeypatch.setattr(service, "_load_inventory_backlog_summary", fake_summary)
-    monkeypatch.setattr(
-        service, "_load_ranked_inventory_backlog_module_rows", fake_ranked_rows
-    )
-
-    result = await service.get_business_overview_inventory_backlog(
-        min_days=30, limit=20
-    )
-
-    assert len(result["top_products"]) == 20
-    assert result["top_products"][0]["rank"] == 1
-    assert result["top_products"][-1]["rank"] == 20
-
-
-@pytest.mark.asyncio
-async def test_postgresql_dashboard_service_inventory_backlog_defaults_to_board_limit(
+async def test_postgresql_dashboard_service_inventory_backlog_uses_single_implementation(
     monkeypatch,
 ):
-    service = PostgresqlDashboardService()
+    """积压只走一条路：取行 → 算库龄 → 五档汇总 + SKU 级榜单（**无期间参数**）。"""
+    import backend.services.postgresql_dashboard_service as dashboard_service
+    from datetime import datetime, timezone
 
-    async def fake_summary():
-        return {"total_value": 1000}
+    class _FakeSession:
+        async def __aenter__(self):
+            return self
 
-    async def fake_ranked_rows(
-        *, source_table, min_days, limit, period_start=None, period_end=None
-    ):
-        assert source_table == "api.business_overview_inventory_backlog_module"
-        assert min_days == 30
-        assert limit == 20
-        return [{"rank": 1}]
+        async def __aexit__(self, *exc_info):
+            return False
 
-    monkeypatch.setattr(service, "_load_inventory_backlog_summary", fake_summary)
-    monkeypatch.setattr(
-        service, "_load_ranked_inventory_backlog_module_rows", fake_ranked_rows
-    )
+    async def fake_policies(_session):
+        return [
+            {"min_restock_days": 0, "tier_label": "日常"},
+            {"min_restock_days": 60, "tier_label": "库龄≥60天"},
+            {"min_restock_days": 90, "tier_label": "库龄≥90天"},
+            {"min_restock_days": 120, "tier_label": "库龄≥120天"},
+        ]
 
-    result = await service.get_business_overview_inventory_backlog(min_days=30)
-
-    assert result["top_products"] == [{"rank": 1}]
-
-
-@pytest.mark.asyncio
-async def test_inventory_backlog_rows_expose_inventory_domain_30d_sales(monkeypatch):
-    """近30天销量走库存数据域口径：取自 checklist_sales_30d，归一化成整数件数。
-
-    源值是 NUMERIC(18,2)（妙手窗口销量），0 是事实（确实一件没卖），
-    不是「没有这个数」——缺失必须保留 None。
-    """
-    service = PostgresqlDashboardService()
-
-    async def fake_fetch_rows(query, params):
+    async def fake_rows(_session):
+        as_of = datetime(2026, 4, 14, tzinfo=timezone.utc)
         return [
             {
-                "platform_sku": "A-00001-BLACK",
-                "warehouse_name": "新加坡",
-                "days_since_restock": 60,
-                "inventory_value": 1000,
-                "checklist_sales_30d": Decimal("12.00"),
+                "platform_code": "shopee",
+                "sku_key": "SKU-2",
+                "product_sku": "PSKU-2",
+                "product_name": "Beta",
+                "warehouse_name": "WH-1",
+                "available_stock": 10,
+                "inventory_value": 100,
+                "stock_added_at": datetime(2025, 10, 1, tzinfo=timezone.utc),
+                "platform_as_of": as_of,
+                "checklist_sales_30d": 12,
+                "checklist_sales_90d": 30,
             },
             {
-                "platform_sku": "A-00009-BLACK",
-                "warehouse_name": "新加坡",
-                "days_since_restock": 45,
-                "inventory_value": 500,
-                "checklist_sales_30d": Decimal("0.00"),
+                "platform_code": "shopee",
+                "sku_key": "SKU-1",
+                "product_sku": "PSKU-1",
+                "product_name": "Alpha",
+                "warehouse_name": "WH-1",
+                "available_stock": 100,
+                "inventory_value": 300,
+                "stock_added_at": datetime(2026, 3, 1, tzinfo=timezone.utc),
+                "platform_as_of": as_of,
+                "checklist_sales_30d": 0,
+                "checklist_sales_90d": 30,
             },
         ]
 
-    monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
+    monkeypatch.setattr(dashboard_service, "AsyncSessionLocal", _FakeSession)
+    monkeypatch.setattr(dashboard_service, "load_active_policies", fake_policies)
+    monkeypatch.setattr(dashboard_service, "load_backlog_rows", fake_rows)
 
-    rows = await service._load_ranked_inventory_backlog_module_rows(
-        source_table="api.business_overview_inventory_backlog_module",
-        min_days=30,
-        limit=20,
-    )
+    service = PostgresqlDashboardService()
+    result = await service.get_business_overview_inventory_backlog(limit=20)
 
-    assert rows[0]["sold_units_30d"] == 12
-    assert isinstance(rows[0]["sold_units_30d"], int)
-    # 0 是事实（确实一件没卖），不是缺失
-    assert rows[1]["sold_units_30d"] == 0
+    summary = result["summary"]
+    assert summary["total_value"] == 400.0
+    assert summary["total_sku_count"] == 2
+    assert summary["data_as_of"]["shopee"].startswith("2026-04-14")
+
+    tiers = {bucket["tier"]: bucket for bucket in summary["restock_tiers"]}
+    assert set(tiers) == {"active", "light", "mid", "deep", "unknown"}
+    assert tiers["active"]["value"] == 300.0
+    assert tiers["deep"]["value"] == 100.0
+    # 各档加起来 == 总数（货值 / SKU 数都能加）
+    assert sum(b["value"] for b in summary["restock_tiers"]) == pytest.approx(400.0)
+    assert sum(b["sku_count"] for b in summary["restock_tiers"]) == 2
+
+    # 榜单：SKU 级、只含滞销档、按金额降序
+    assert [row["product_sku"] for row in result["top_products"]] == ["PSKU-2"]
+    assert result["top_products"][0]["rank"] == 1
+    assert result["top_products"][0]["restock_tier"] == "deep"
+    assert result["top_products"][0]["days_since_restock"] == 195
 
 
 @pytest.mark.asyncio
-async def test_inventory_backlog_rows_keep_missing_30d_sales_as_none(monkeypatch):
-    """取不到就保留 None，不填 0：None = 没有这个数，0 = 确实一件没卖。"""
+async def test_postgresql_dashboard_service_inventory_backlog_rejects_period_arguments():
+    """积压是「此刻的状态」：接口不再接受任何期间参数。"""
     service = PostgresqlDashboardService()
 
-    async def fake_fetch_rows(query, params):
-        return [
-            {
-                "platform_sku": "A-00001-BLACK",
-                "days_since_restock": 60,
-                "inventory_value": 1000,
-                "checklist_sales_30d": None,
-            }
-        ]
-
-    monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
-
-    rows = await service._load_ranked_inventory_backlog_module_rows(
-        source_table="api.business_overview_inventory_backlog_module",
-        min_days=30,
-        limit=20,
-    )
-
-    assert rows[0]["sold_units_30d"] is None
+    with pytest.raises(TypeError):
+        await service.get_business_overview_inventory_backlog(
+            min_days=30, granularity="monthly", target_date="2026-12-01"
+        )
 
 
 def test_get_postgresql_dashboard_service_returns_singleton():
@@ -683,8 +652,6 @@ def test_get_postgresql_dashboard_service_returns_singleton():
 
     assert isinstance(service_a, PostgresqlDashboardService)
     assert service_a is service_b
-
-
 def test_reduce_business_overview_comparison_rows_monthly():
     result = reduce_business_overview_comparison_rows(
         current_row={
@@ -726,70 +693,6 @@ def test_reduce_business_overview_comparison_rows_monthly():
     assert result["metrics"]["sales_amount"]["change"] == 25.0
     assert result["target"]["sales_amount"] == 360
     assert result["target"]["achievement_rate"] == 83.33
-
-
-def test_rank_inventory_backlog_rows_filters_and_ranks():
-    """判据是「距上次进货时长」：门槛过滤 + 距上次进货天数降序 + 同档货值降序。"""
-    result = rank_inventory_backlog_rows(
-        [
-            {
-                "platform_code": "shopee",
-                "inventory_value": 50,
-                "days_since_restock": 20,
-            },
-            {
-                "platform_code": "tiktok",
-                "inventory_value": 80,
-                "days_since_restock": 45,
-            },
-            {
-                "platform_code": "shopee",
-                "inventory_value": 60,
-                "days_since_restock": 200,
-            },
-        ],
-        min_days=30,
-    )
-
-    assert len(result) == 2
-    assert result[0]["inventory_value"] == 60
-    assert result[0]["days_since_restock"] == 200
-    assert result[0]["rank"] == 1
-    assert result[1]["rank"] == 2
-    assert "restock_tier" in result[0]
-
-
-def test_rank_inventory_backlog_rows_exposes_restock_tier():
-    result = rank_inventory_backlog_rows(
-        [
-            {
-                "platform_code": "shopee",
-                "inventory_value": 100,
-                "days_since_restock": 200,
-            },
-        ],
-        min_days=30,
-    )
-
-    assert result[0]["restock_tier"] == "deep"
-
-
-def test_rank_inventory_backlog_rows_drops_unknown_restock_rows():
-    """距上次进货时长取不到的行不得静默当成「活跃」进榜。"""
-    result = rank_inventory_backlog_rows(
-        [
-            {
-                "platform_code": "shopee",
-                "inventory_value": 100,
-                "days_since_restock": None,
-            },
-        ],
-        min_days=30,
-    )
-
-    assert result == []
-
-
 def test_rank_shop_racing_rows_desc_by_gmv():
     result = rank_shop_racing_rows(
         [
@@ -801,8 +704,6 @@ def test_rank_shop_racing_rows_desc_by_gmv():
     assert result[0]["name"] == "shop-a"
     assert result[0]["rank"] == 1
     assert result[1]["rank"] == 2
-
-
 def test_rank_shop_racing_rows_breaks_gmv_ties_by_profit_then_orders():
     result = rank_shop_racing_rows(
         [
@@ -818,8 +719,6 @@ def test_rank_shop_racing_rows_breaks_gmv_ties_by_profit_then_orders():
         "shop-low-profit",
     ]
     assert [row["rank"] for row in result] == [1, 2, 3]
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_comparison_reads_from_platform_aggregate_source(
     monkeypatch,
@@ -877,8 +776,6 @@ async def test_postgresql_dashboard_service_comparison_reads_from_platform_aggre
     assert "period_key <= :range_end" in captured[0][0]
     assert str(captured[0][1]["range_start"]) == "2026-03-01"
     assert str(captured[0][1]["range_end"]) == "2026-04-01"
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_comparison_reuses_current_rows_for_monthly_average(
     monkeypatch,
@@ -927,8 +824,6 @@ async def test_postgresql_dashboard_service_comparison_reuses_current_rows_for_m
 
     assert result["metrics"]["sales_amount"]["average"] == 5000
     assert len(captured) == 1
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_comparison_uses_total_items_for_sales_quantity_but_order_count_for_rate_and_aov(
     monkeypatch,
@@ -981,8 +876,6 @@ async def test_postgresql_dashboard_service_comparison_uses_total_items_for_sale
     assert result["metrics"]["conversion_rate"]["today"] == 5
     assert result["metrics"]["avg_order_value"]["today"] == 100
     assert result["metrics"]["attach_rate"]["today"] == 1.6
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_preserves_target_fields(
     monkeypatch,
@@ -1018,8 +911,6 @@ async def test_postgresql_dashboard_service_shop_racing_preserves_target_fields(
     assert result[0]["target_amount"] == 120
     assert result[0]["achievement_rate"] == 83.33
     assert "api.business_overview_shop_racing_monthly_module" in captured[0][0]
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_daily_keeps_generic_module(
     monkeypatch,
@@ -1056,8 +947,6 @@ async def test_postgresql_dashboard_service_shop_racing_daily_keeps_generic_modu
     assert result[0]["target_amount"] == 120
     assert "api.business_overview_shop_racing_module" in captured[0][0]
     assert "api.business_overview_shop_racing_monthly_module" not in captured[0][0]
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_returns_previous_period_changes(
     monkeypatch,
@@ -1150,8 +1039,6 @@ async def test_postgresql_dashboard_service_shop_racing_returns_previous_period_
     assert captured[0][1]["period_key"] == date(2026, 5, 1)
     assert captured[0][1]["previous_period_key"] == date(2026, 4, 1)
     assert "src.period_key IN (:period_key, :previous_period_key)" in captured[0][0]
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_account_group_calculates_changes_after_aggregation(
     monkeypatch,
@@ -1237,8 +1124,6 @@ async def test_postgresql_dashboard_service_shop_racing_account_group_calculates
     assert result[0]["order_count_change_rate"] == 33.33
     assert result[0]["achievement_rate"] == 100
     assert result[0]["achievement_rate_change_value"] == 14.29
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_rate_fields_handle_zero_or_missing_previous(
     monkeypatch,
@@ -1288,8 +1173,6 @@ async def test_postgresql_dashboard_service_shop_racing_rate_fields_handle_zero_
     assert row["avg_order_value_change_rate"] is None
     assert row["profit_margin_previous"] is None
     assert row["profit_margin_change_value"] is None
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_prefers_resolved_display_name(
     monkeypatch,
@@ -1327,8 +1210,6 @@ async def test_postgresql_dashboard_service_shop_racing_prefers_resolved_display
     assert result[0]["name"] == "Singapore(HX Home)"
     assert result[0]["shop_id"] == "1308200830"
     assert "api.business_overview_shop_racing_monthly_module" in captured[0][0]
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_masks_unknown_name(monkeypatch):
     service = PostgresqlDashboardService()
@@ -1360,8 +1241,6 @@ async def test_postgresql_dashboard_service_shop_racing_masks_unknown_name(monke
     )
 
     assert result[0]["name"] == "未匹配店铺"
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_account_group_uses_shop_account_hierarchy(
     monkeypatch,
@@ -1423,8 +1302,6 @@ async def test_postgresql_dashboard_service_shop_racing_account_group_uses_shop_
     assert result[0]["gmv"] == 160
     assert result[0]["profit"] == 48
     assert result[0]["target_amount"] == 200
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_platform_group_sums_profit(
     monkeypatch,
@@ -1468,8 +1345,6 @@ async def test_postgresql_dashboard_service_shop_racing_platform_group_sums_prof
     assert result[0]["gmv"] == 160
     assert result[0]["profit"] == 48
     assert result[0]["target_amount"] == 200
-
-
 @pytest.mark.pg_only
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_shop_racing_monthly_aggregates_shop_time_targets_without_duplicates(
@@ -1723,8 +1598,6 @@ async def test_postgresql_dashboard_service_shop_racing_monthly_aggregates_shop_
         assert result[0]["achievement_rate"] == 33.33
 
         await engine.dispose()
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_gap_for_past_month(
     monkeypatch,
@@ -1776,8 +1649,6 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
     assert result["today_order_count"] == 3
     assert result["monthly_achievement_rate"] == 52.83
     assert result["time_gap"] == -47.17
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_gap_for_current_month(
     monkeypatch,
@@ -1821,8 +1692,6 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
 
     assert result["monthly_achievement_rate"] == 52.83
     assert result["time_gap"] == 22.83
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_gap_for_future_month(
     monkeypatch,
@@ -1866,8 +1735,6 @@ async def test_postgresql_dashboard_service_operational_metrics_recomputes_time_
 
     assert result["monthly_achievement_rate"] == 52.83
     assert result["time_gap"] == 52.83
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_operational_metrics_returns_none_time_gap_without_achievement_rate(
     monkeypatch,
@@ -1911,8 +1778,6 @@ async def test_postgresql_dashboard_service_operational_metrics_returns_none_tim
 
     assert result["monthly_achievement_rate"] is None
     assert result["time_gap"] is None
-
-
 @pytest.mark.asyncio
 async def test_postgresql_dashboard_service_operational_metrics_supports_shop_filter(
     monkeypatch,
@@ -1959,142 +1824,6 @@ async def test_postgresql_dashboard_service_operational_metrics_supports_shop_fi
     assert captured[1][1]["shop_id"] == "shop-1"
     assert result["meta"]["target_source"] == "service_target_summary"
     assert "monthly_target" in result["meta"]["service_enriched_fields"]
-
-
-@pytest.mark.asyncio
-async def test_postgresql_dashboard_service_inventory_backlog_reads_from_api_modules(
-    monkeypatch,
-):
-    service = PostgresqlDashboardService()
-    captured: list[tuple[str, dict[str, object]]] = []
-
-    async def fake_fetch_rows(query, params):
-        captured.append((query, params))
-        # 2026-11-29：汇总与明细都从**行视图**取（口径统一在 Python 侧算，
-        # 不再各写一份 SQL CASE ⇒ 两条路径不会漂移）。
-        if "FROM api.business_overview_inventory_backlog_module" in query:
-            return [
-                {
-                    "snapshot_date": "2026-04-14",
-                    "platform_code": "shopee",
-                    "shop_id": "shop-a",
-                    "product_id": "P2",
-                    "product_name": "Beta",
-                    "platform_sku": "SKU-2",
-                    "product_sku": "PSKU-2",
-                    "warehouse_name": "WH-1",
-                    "available_stock": 10,
-                    "inventory_value": 100,
-                    "days_since_restock": 200,
-                    "checklist_sales_90d": 3,
-                },
-                {
-                    "snapshot_date": "2026-04-14",
-                    "platform_code": "shopee",
-                    "shop_id": "shop-a",
-                    "product_id": "P1",
-                    "product_name": "Alpha",
-                    "platform_sku": "SKU-1",
-                    "product_sku": "PSKU-1",
-                    "warehouse_name": "WH-1",
-                    "available_stock": 100,
-                    "inventory_value": 300,
-                    "days_since_restock": 45,
-                    "checklist_sales_90d": 30,
-                },
-            ]
-        raise AssertionError(f"unexpected query: {query}")
-
-    monkeypatch.setattr(service, "_fetch_rows", fake_fetch_rows)
-    result = await service.get_business_overview_inventory_backlog(
-        min_days=45, limit=20
-    )
-
-    assert len(captured) == 2
-    summary_query, summary_params = next(
-        (query, params)
-        for query, params in captured
-        if "ORDER BY days_since_restock DESC" not in query
-    )
-    rows_query, rows_params = next(
-        (query, params)
-        for query, params in captured
-        if "ORDER BY days_since_restock DESC" in query
-    )
-    assert "FROM mart.inventory_snapshot_latest" not in summary_query
-    assert "FROM mart.inventory_snapshot_change" not in summary_query
-    assert "FROM semantic.fact_orders_atomic" not in summary_query
-    assert "ORDER BY days_since_restock DESC" in rows_query
-    assert "days_since_restock >= :min_days" in rows_query
-    assert "LIMIT :limit" in rows_query
-    assert rows_params == {"min_days": 45, "limit": 20}
-    assert summary_params == {}
-
-    assert result["summary"] == {
-        "total_value": 400.0,
-        "total_quantity": 110,
-        # 全量行数 / SKU 数：与 total_value 同口径
-        "total_row_count": 2,
-        "total_sku_count": 2,
-        "unknown_restock_row_count": 0,
-        # 业务定价档位分组（0/60/90/120，SKU 级）
-        "restock_tiers": [
-            {
-                "tier": "active",
-                "label": "活跃",
-                "threshold_days": 0,
-                "value": 300.0,
-                "row_count": 1,
-                "sku_count": 1,
-                "ratio": 75.0,
-            },
-            {
-                "tier": "light",
-                "label": "压60-90天",
-                "threshold_days": 60,
-                "value": 0.0,
-                "row_count": 0,
-                "sku_count": 0,
-                "ratio": 0,
-            },
-            {
-                "tier": "mid",
-                "label": "压90-120天",
-                "threshold_days": 90,
-                "value": 0.0,
-                "row_count": 0,
-                "sku_count": 0,
-                "ratio": 0,
-            },
-            {
-                "tier": "deep",
-                "label": "压120天以上",
-                "threshold_days": 120,
-                "value": 100.0,
-                "row_count": 1,
-                "sku_count": 1,
-                "ratio": 25.0,
-            },
-        ],
-        # 旧标准指标（口径不变）
-        "deep_stagnant_value": 100.0,
-        "deep_stagnant_ratio": 25.0,
-        "mid_stagnant_value": 0.0,
-        "mid_stagnant_ratio": 0.0,
-        "backlog_value": 100.0,
-        "backlog_ratio": 25.0,
-    }
-    # 各档加起来 == 总数（货值 / 行数 / SKU 数都能加）
-    tiers = result["summary"]["restock_tiers"]
-    assert sum(tier["value"] for tier in tiers) == pytest.approx(400.0)
-    assert sum(tier["row_count"] for tier in tiers) == 2
-    assert sum(tier["sku_count"] for tier in tiers) == 2
-    assert [row["platform_sku"] for row in result["top_products"]] == ["SKU-2", "SKU-1"]
-    assert result["top_products"][0]["rank"] == 1
-    assert result["top_products"][0]["restock_tier"] == "deep"
-    assert result["top_products"][0]["days_since_restock"] == 200
-    assert result["top_products"][1]["days_since_restock"] == 45
-    assert result["top_products"][1]["restock_tier"] == "active"
 
 
 @pytest.mark.pg_only
@@ -3881,9 +3610,8 @@ async def test_postgresql_dashboard_service_reads_real_inventory_chain(
                 "mart.inventory_snapshot_change",
                 "mart.inventory_current",
                 "mart.inventory_state",
-                "mart.inventory_backlog_base",
-                "api.business_overview_inventory_backlog_module",
-                "api.inventory_backlog_summary_module",
+                # 2026-12-19：积压事实层重建为「只读状态层」的当前状态视图。
+                "mart.inventory_backlog_current",
             ):
                 await execute_sql_target(session, target)
             await session.commit()
@@ -3913,7 +3641,7 @@ async def test_postgresql_dashboard_service_reads_real_inventory_chain(
             session_factory,
         )
         service = PostgresqlDashboardService()
-        backlog = await service.get_business_overview_inventory_backlog(min_days=30)
+        backlog = await service.get_business_overview_inventory_backlog(limit=20)
 
         assert "summary" in backlog
         assert "top_products" in backlog

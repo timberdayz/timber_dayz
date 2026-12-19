@@ -8,12 +8,16 @@ from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from backend.models.database import AsyncSessionLocal, apply_statement_timeout
-from backend.services.inventory.inventory_dos_service import compute_dos
-from backend.services.inventory.inventory_restock_service import (
-    DEEP_STAGNANT_MIN_DAYS,
-    MID_STAGNANT_MIN_DAYS,
-    build_restock_tier_buckets,
-    classify_restock_tier,
+from backend.services.inventory.backlog_current_service import (
+    attach_days_since_restock,
+    load_backlog_rows,
+    rank_backlog_skus,
+    summarize_backlog_rows,
+)
+from backend.services.inventory.restock_policy_service import (
+    assert_thresholds_aligned,
+    load_active_policies,
+    thresholds_from_policies,
 )
 from backend.services.monthly_cost_summary_service import MonthlyCostSummaryService
 from backend.services.period_change_caliber import (
@@ -603,151 +607,6 @@ def _filter_rows_by_period_range(
     return matched
 
 
-def rank_inventory_backlog_rows(
-    rows: list[dict[str, Any]],
-    min_days: int = 30,
-) -> list[dict[str, Any]]:
-    """按「距上次进货时长」筛选与排序。
-
-    2026-10-24：判据从 DOS 换成距上次进货时长——DOS 的分母（窗口销量）在增量模式下
-    只会刷新 13.6% 的 SKU，不能当判定依据；距上次进货时长是事件时刻，始终准确。
-    ``min_days`` 现在指**距上次进货天数门槛**。
-    """
-    filtered = [
-        dict(row)
-        for row in rows
-        if (_to_optional_float(row.get("days_since_restock")) or float("-inf"))
-        >= min_days
-    ]
-    for row in filtered:
-        row["restock_tier"] = _classify_inventory_backlog_restock_tier(row)
-    filtered.sort(
-        key=lambda row: (
-            _sort_numeric(row.get("days_since_restock")),
-            _sort_numeric(row.get("inventory_value")),
-        ),
-        reverse=True,
-    )
-    for index, row in enumerate(filtered, start=1):
-        row["rank"] = index
-    return filtered
-
-
-def _classify_inventory_backlog_restock_tier(row: dict[str, Any]) -> str:
-    """滞销档位：**走 inventory_restock_service 的唯一实现**，不在这里重写阈值。"""
-    days_since_restock = _to_optional_float(row.get("days_since_restock"))
-    return classify_restock_tier(
-        int(days_since_restock) if days_since_restock is not None else None
-    )
-
-
-def _compute_checklist_dos_sales90(row: dict[str, Any]) -> float | None:
-    """DOS 参考值：**走 inventory_dos_service 的唯一实现**。
-
-    只作展示参考，不参与任何判定（分母在增量模式下不新鲜）。
-    """
-    value = compute_dos(
-        available_stock=row.get("available_stock"),
-        window_sales=row.get("checklist_sales_90d"),
-        window_days=90,
-    )
-    return float(value) if value is not None else None
-
-
-def _normalize_inventory_backlog_sold_units_30d(row: dict[str, Any]) -> int | None:
-    """近30天销量：**库存数据域口径**，不是订单数据域口径。
-
-    数值来自 `mart.inventory_state.checklist_sales_30d`
-    （妙手仓库清单里每个「仓库×SKU」自带的「近30天销量数据」），
-    与库存**同一次采集、同一份文件** ⇒ 库存和销量不会互相打架。
-
-    刷新时机：库存数据域**增量更新一次，它才刷新一次** —— 这是**采集时点**的
-    窗口销量，**不是实时动销速度**，也不是订单事实口径。
-
-    归一化规则（与 SKU 级滞销清单 `sku_clearance_service` 逐字一致）：
-      - 取不到 → None（**不是 0**）：None = 没有这个数，0 = 确实一件没卖；
-      - 有值 → 整数件数（源列是 NUMERIC(18,2)）。
-    """
-    value = _to_optional_float(row.get("checklist_sales_30d"))
-    if value is None:
-        return None
-    return int(value)
-
-
-def summarize_inventory_backlog_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """滞销汇总：总库存价值 + **业务定价档位**分组（0/60/90/120，SKU 级）。
-
-    2026-11-29：口径从「看板自造的 <30 / 90~180 / >=180」改成
-    **业务定价档位**（``finance.sku_pricing_policies``：0/60/90/120）——
-    与商品中心定价档**同一套**，30~90 天不再无档。
-
-    为什么
-    ------
-    旧口径把 30~90 天整段**漏掉**（无档）：业务上 60 天起就要打折（滞销），
-    看板却显示「活跃」；而且行数 / SKU 数只覆盖 <30 的行，
-    与「货值是全量」自相矛盾。
-
-    分组实现
-    --------
-    ``build_restock_tier_buckets``（``inventory_restock_service``，**唯一实现**）——
-    SKU 级库龄取各仓最长，与商品中心定价档完全一致；
-    SQL 视图那份分组由守护测试逐档锁定一致。
-
-    旧标准指标（``deep_stagnant_value`` ≥180 天等）**保留原义**：
-    它们是「深度积压」这一**独立指标**（见指标词典），不是档位分组。
-    """
-    tier_summary = build_restock_tier_buckets(rows)
-    total_value = float(tier_summary["total_value"])
-
-    deep_value = sum(
-        (_to_optional_float(row.get("inventory_value")) or 0.0)
-        for row in rows
-        if (_to_optional_float(row.get("days_since_restock")) or 0.0)
-        >= DEEP_STAGNANT_MIN_DAYS
-    )
-    mid_value = sum(
-        (_to_optional_float(row.get("inventory_value")) or 0.0)
-        for row in rows
-        if MID_STAGNANT_MIN_DAYS
-        <= (_to_optional_float(row.get("days_since_restock")) or 0.0)
-        < DEEP_STAGNANT_MIN_DAYS
-    )
-    backlog_value = deep_value + mid_value
-
-    buckets: list[dict[str, Any]] = []
-    for bucket in tier_summary["buckets"]:
-        item = dict(bucket)
-        item["ratio"] = (
-            round(float(item["value"]) * 100.0 / total_value, 2) if total_value else 0
-        )
-        buckets.append(item)
-
-    return {
-        "total_value": round(total_value, 2),
-        "total_quantity": int(tier_summary["total_quantity"]),
-        # **全量**行数 / SKU 数：与 total_value 同口径
-        "total_row_count": int(tier_summary["total_row_count"]),
-        "total_sku_count": int(tier_summary["total_sku_count"]),
-        # 距上次进货时长取不到的行：单独暴露，不静默当成「活跃」
-        "unknown_restock_row_count": int(tier_summary["unknown_row_count"]),
-        # 业务定价档位分组（4 档互斥，货值与 SKU 数都能加起来）
-        "restock_tiers": buckets,
-        # 旧标准指标（口径不变）
-        "deep_stagnant_value": round(deep_value, 2),
-        "deep_stagnant_ratio": (
-            round(deep_value * 100.0 / total_value, 2) if total_value else 0
-        ),
-        "mid_stagnant_value": round(mid_value, 2),
-        "mid_stagnant_ratio": (
-            round(mid_value * 100.0 / total_value, 2) if total_value else 0
-        ),
-        "backlog_value": round(backlog_value, 2),
-        "backlog_ratio": (
-            round(backlog_value * 100.0 / total_value, 2) if total_value else 0
-        ),
-    }
-
-
 def rank_shop_racing_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ordered = [dict(row) for row in rows]
     ordered.sort(
@@ -960,96 +819,6 @@ class PostgresqlDashboardService:
                 raise
             value = result.scalar_one_or_none()
             return int(value or 0)
-
-    async def _load_inventory_backlog_summary(
-        self,
-        period_start: date_cls | None = None,
-        period_end: date_cls | None = None,
-    ) -> dict[str, Any]:
-        """滞销汇总：**取行 → Python 按业务定价档位分组**。
-
-        为什么改成「取行」
-        ------------------
-        旧实现有**两条 SQL 路径**（带期间走一段 CASE、不带期间读视图），
-        两份 CASE 各写一遍阈值 ⇒ 迟早漂移；而且阈值写死在 SQL 里，
-        与商品中心的档位表对不上。
-
-        现在两条路径**共用同一个 Python 汇总**（唯一实现
-        ``build_restock_tier_buckets``）⇒ 带不带期间、SQL 视图还是 Python，
-        口径都一模一样。
-        """
-        where_clauses: list[str] = []
-        params: dict[str, Any] = {}
-        if period_start is not None and period_end is not None:
-            where_clauses.append("snapshot_date >= :period_start")
-            where_clauses.append("snapshot_date <= :period_end")
-            params = {"period_start": period_start, "period_end": period_end}
-
-        rows = await self._fetch_rows(
-            """
-            SELECT
-                platform_code,
-                product_sku,
-                available_stock,
-                inventory_value,
-                days_since_restock
-            FROM api.business_overview_inventory_backlog_module
-            {where_clause}
-            """.format(
-                where_clause=(
-                    ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
-                )
-            ),
-            params,
-        )
-        return summarize_inventory_backlog_rows(rows)
-
-    async def _load_ranked_inventory_backlog_module_rows(
-        self,
-        *,
-        source_table: str,
-        min_days: int,
-        limit: int,
-        period_start: date_cls | None = None,
-        period_end: date_cls | None = None,
-    ) -> list[dict[str, Any]]:
-        where_clauses = ["days_since_restock >= :min_days"]
-        params: dict[str, Any] = {"min_days": min_days, "limit": limit}
-        if period_start is not None and period_end is not None:
-            where_clauses.append("snapshot_date >= :period_start")
-            where_clauses.append("snapshot_date <= :period_end")
-            params["period_start"] = period_start
-            params["period_end"] = period_end
-        rows = await self._fetch_rows(
-            """
-            SELECT *
-            FROM {source_table}
-            WHERE {where_clause}
-            ORDER BY days_since_restock DESC, inventory_value DESC
-            LIMIT :limit
-            """.format(
-                source_table=source_table, where_clause=" AND ".join(where_clauses)
-            ),
-            params,
-        )
-        ranked: list[dict[str, Any]] = []
-        for index, row in enumerate(rows, start=1):
-            normalized = dict(row)
-            normalized["restock_tier"] = _classify_inventory_backlog_restock_tier(
-                normalized
-            )
-            # DOS 只作参考值：分母不新鲜，不参与判定，但运营需要这个量级感
-            normalized["checklist_dos_sales90"] = _compute_checklist_dos_sales90(
-                normalized
-            )
-            # 近30天销量（库存数据域口径）：库存增量更新时才刷新一次，
-            # 不是订单口径、不是实时动销速度。缺失保留 None，不填 0。
-            normalized["sold_units_30d"] = _normalize_inventory_backlog_sold_units_30d(
-                normalized
-            )
-            normalized["rank"] = index
-            ranked.append(normalized)
-        return ranked
 
     async def _load_target_summary(
         self,
@@ -1725,32 +1494,21 @@ class PostgresqlDashboardService:
 
     async def get_business_overview_inventory_backlog(
         self,
-        min_days: int = 30,
         limit: int = 20,
-        granularity: str | None = None,
-        target_date: str | None = None,
     ) -> dict[str, Any]:
-        period_start = None
-        period_end = None
-        if granularity and target_date:
-            period_start, period_end = _resolve_business_overview_window(
-                granularity, target_date
-            )
+        """库存积压 —— **唯一实现**（``backlog_current_service``）。
+
+        2026-12-19 重建：积压是「此刻的状态」，**不接受任何期间参数**。
+        旧实现把 ``snapshot_date`` 当期间键，于是接口一按月筛选，
+        就只剩「本期恰好被重新采到过的行」⇒ 整张卡塌成 0 行 0 SKU。
+        """
+        async with AsyncSessionLocal() as session:
+            policies = await load_active_policies(session)
+            thresholds = assert_thresholds_aligned(thresholds_from_policies(policies))
+            rows = attach_days_since_restock(await load_backlog_rows(session))
         return {
-            "summary": await (
-                self._load_inventory_backlog_summary(
-                    period_start=period_start, period_end=period_end
-                )
-                if period_start is not None and period_end is not None
-                else self._load_inventory_backlog_summary()
-            ),
-            "top_products": await self._load_ranked_inventory_backlog_module_rows(
-                source_table="api.business_overview_inventory_backlog_module",
-                min_days=min_days,
-                limit=limit,
-                period_start=period_start,
-                period_end=period_end,
-            ),
+            "summary": summarize_backlog_rows(rows, thresholds=thresholds),
+            "top_products": rank_backlog_skus(rows, thresholds=thresholds, limit=limit),
         }
 
     async def get_business_overview_shop_racing(

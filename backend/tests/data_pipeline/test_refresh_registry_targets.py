@@ -90,7 +90,7 @@ def test_expand_downstream_targets_includes_all_order_dashboard_dependents():
     assert targets.index("mart.platform_day_kpi") < targets.index(
         "api.business_overview_comparison_platform_module"
     )
-    assert "api.business_overview_inventory_backlog_module" not in set(targets)
+    assert "mart.inventory_backlog_current" not in set(targets)
 
 
 def test_resolve_refresh_targets_for_shopee_orders_monthly_expands_cascade_dependents():
@@ -145,4 +145,20 @@ def test_resolve_refresh_targets_for_unknown_source_table_returns_empty_list():
             granularity="monthly",
         )
         == []
+    )
+
+
+def test_inventory_backlog_current_registered():
+    """2026-12-19：积压事实层必须登记在刷新图里，且只依赖状态层。"""
+    from backend.services.data_pipeline.refresh_registry import (
+        PIPELINE_DEPENDENCIES,
+        SQL_TARGET_PATHS,
+    )
+
+    assert PIPELINE_DEPENDENCIES["mart.inventory_backlog_current"] == [
+        "mart.inventory_state"
+    ]
+    assert (
+        SQL_TARGET_PATHS["mart.inventory_backlog_current"]
+        == "sql/mart/inventory_backlog_current.sql"
     )

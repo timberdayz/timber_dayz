@@ -56,7 +56,8 @@ class InventoryOverviewRestockTierResponse(BaseModel):
 
     tier: str
     label: str
-    threshold_days: int
+    # 「不可算」那一档没有门槛 ⇒ None（其余档是业务定价档位表里的起点）
+    threshold_days: Optional[int] = None
     value: float = 0.0
     row_count: int = 0
     sku_count: int = 0

@@ -1040,24 +1040,24 @@
         </template>
 
         <!-- 库存汇总 -->
-        <!-- 2026-11-29：分档改成**业务定价档位**（0/60/90/120），与商品中心定价档、
-             行级滞销状态、库存概览页完全一致；旧的 30/90/180 自造分档不再展示
-             （30~90 天整段无档 ⇒ 那段货值在卡上看不见）。 -->
+        <!-- 2026-12-19：分档**完全由后端下发**（业务定价档位表 0/60/90/120
+             + 「不可算」一档）—— 门槛值与文案都跟着档位表变，前端不再自带门槛副本。
+             「不可算」单独一档 ⇒ 五档货值之和 = 总库存价值（卡片不再自相矛盾）。 -->
         <div class="inventory-summary" v-loading="loadingInventory">
           <el-row :gutter="20">
-            <el-col :span="6">
+            <el-col :span="4">
               <div class="summary-item">
                 <div class="summary-label">总库存价值</div>
                 <div class="summary-value">
                   {{ formatCurrency(inventorySummary.total_value) }}
                 </div>
                 <div class="summary-ratio">
-                  活跃 {{ formatCurrency(inventoryTiers[0]?.value || 0) }}
-                  （{{ inventoryTiers[0]?.ratio || 0 }}%）
+                  活跃 {{ formatCurrency(inventoryTierValue('active')) }}
+                  （{{ inventoryTierRatio('active') }}%）
                 </div>
               </div>
             </el-col>
-            <el-col :span="6" v-for="tier in inventoryRiskTiers" :key="tier.tier">
+            <el-col :span="5" v-for="tier in inventoryRiskTiers" :key="tier.tier">
               <div class="summary-item">
                 <div class="summary-label">{{ tier.label }}</div>
                 <div class="summary-value" :class="tier.valueClass">
@@ -1070,8 +1070,8 @@
           <div class="summary-footnote">
             共 {{ inventorySummary.total_row_count }} 行 ·
             {{ inventorySummary.total_sku_count }} 个 SKU
-            <span v-if="inventorySummary.unknown_restock_row_count > 0">
-              （其中 {{ inventorySummary.unknown_restock_row_count }} 行库龄不可算，未计入任何档位）
+            <span v-if="inventoryDataAsOfText">
+              · 数据截至 {{ inventoryDataAsOfText }}
             </span>
           </div>
         </div>
@@ -1096,7 +1096,7 @@
               min-width="150"
               show-overflow-tooltip
             />
-            <el-table-column prop="platform_sku" label="SKU" width="120" />
+            <el-table-column prop="product_sku" label="SKU" width="130" />
             <el-table-column
               prop="available_stock"
               label="可用库存"
@@ -1104,10 +1104,10 @@
               align="right"
             />
             <el-table-column
-              prop="warehouse_name"
-              label="仓库"
-              width="130"
-              show-overflow-tooltip
+              prop="warehouse_count"
+              label="仓数"
+              width="80"
+              align="right"
             />
             <el-table-column
               prop="days_since_restock"
@@ -1119,16 +1119,6 @@
                 <el-tag :type="getRestockTagType(row.days_since_restock)" size="small">
                   {{ row.days_since_restock ?? "-" }}天
                 </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column
-              prop="stock_added_at"
-              label="上次进货时间"
-              width="160"
-              align="center"
-            >
-              <template #default="{ row }">
-                {{ formatDateTime(row.stock_added_at) }}
               </template>
             </el-table-column>
             <el-table-column
@@ -2302,58 +2292,59 @@ const sortedShopRacingData = computed(() => {
 // 库存滞销
 // 2026-10-24：口径换成「距上次进货时长」——DOS 的分母在增量模式下不新鲜，
 // 只作参考值展示；入选 / 汇总卡 / 排序全部用距上次进货时长。
-// 2026-11-29：汇总卡的分档改成**业务定价档位**（0/60/90/120）——
-// 与商品中心定价档、行级滞销状态、库存概览页**同一套**。
+// 2026-12-19：分档**完全由后端下发**（业务定价档位表 0/60/90/120 + 「不可算」一档），
+// 前端不再自带门槛与文案副本（业务改档位表，看板必须自动跟随）；
+// 积压是「此刻的状态」，**不再跟全局日期联动**。
 const inventorySummary = ref({
   total_value: 0,
   total_quantity: 0,
   // **全量**行数 / SKU 数：与 total_value 同口径
   total_row_count: 0,
   total_sku_count: 0,
-  unknown_restock_row_count: 0,
-  // 业务定价档位分组（互斥 4 档，后端给的是唯一权威口径）
+  // 业务定价档位分组（后端下发：活跃 / 压X-Y天 / 压Y-Z天 / 压Z天以上 / 不可算）
   restock_tiers: [],
-  // 旧标准指标（≥180 天 / 90~180 天）：口径**不变**，看板不再展示，
-  // 但仍随接口返回，供其它消费方与指标词典使用。
-  deep_stagnant_value: 0,
-  deep_stagnant_ratio: 0,
-  mid_stagnant_value: 0,
-  mid_stagnant_ratio: 0,
-  backlog_value: 0,
-  backlog_ratio: 0,
-  deep_stagnant_row_count: 0,
-  mid_stagnant_row_count: 0,
-  active_row_count: 0
+  // 各平台最近一次被采集看到的时间（库龄的基准日）
+  data_as_of: {}
 })
 
-// 展示层的兜底档位（后端没给 restock_tiers 时的空壳）。
-// 门槛与后端唯一实现一致：inventory_restock_service.RESTOCK_TIER_THRESHOLDS。
-const INVENTORY_TIER_FALLBACK = [
-  { tier: 'active', label: '活跃', threshold_days: 0, valueClass: '' },
-  { tier: 'light', label: '压60-90天', threshold_days: 60, valueClass: 'warning' },
-  { tier: 'mid', label: '压90-120天', threshold_days: 90, valueClass: 'warning' },
-  { tier: 'deep', label: '压120天以上', threshold_days: 120, valueClass: 'danger' }
-]
-
-const inventoryTiers = computed(() => {
-  const source = Array.isArray(inventorySummary.value.restock_tiers)
+// 档位：后端给什么就渲染什么（顺序、门槛、文案都由后端决定）。
+const inventoryTiers = computed(() =>
+  (Array.isArray(inventorySummary.value.restock_tiers)
     ? inventorySummary.value.restock_tiers
     : []
-  const byTier = new Map(source.map((item) => [item.tier, item]))
-  return INVENTORY_TIER_FALLBACK.map((base) => {
-    const hit = byTier.get(base.tier) || {}
-    return {
-      ...base,
-      value: Number(hit.value || 0),
-      ratio: Number(hit.ratio || 0),
-      row_count: Number(hit.row_count || 0),
-      sku_count: Number(hit.sku_count || 0)
-    }
-  })
-})
+  ).map((bucket) => ({
+    tier: bucket.tier,
+    label: bucket.label,
+    value: Number(bucket.value || 0),
+    ratio: Number(bucket.ratio || 0),
+    row_count: Number(bucket.row_count || 0),
+    sku_count: Number(bucket.sku_count || 0),
+    valueClass:
+      bucket.tier === 'deep'
+        ? 'danger'
+        : bucket.tier === 'unknown'
+          ? ''
+          : 'warning'
+  }))
+)
 
-// 卡片上展示的三个风险档（压60-90 / 压90-120 / 压120以上）
-const inventoryRiskTiers = computed(() => inventoryTiers.value.slice(1))
+// 卡片上展示的风险档（活跃单独占第一格）
+const inventoryRiskTiers = computed(() =>
+  inventoryTiers.value.filter((tier) => tier.tier !== 'active')
+)
+const inventoryTierValue = (tier) =>
+  inventoryTiers.value.find((item) => item.tier === tier)?.value || 0
+const inventoryTierRatio = (tier) =>
+  inventoryTiers.value.find((item) => item.tier === tier)?.ratio || 0
+// 「数据截至」= 各平台最近一次被采集看到的时间（库龄基准日）
+const inventoryDataAsOfText = computed(() => {
+  const asOf = inventorySummary.value.data_as_of || {}
+  const values = Object.values(asOf)
+    .map((value) => String(value).slice(0, 10))
+    .filter(Boolean)
+  if (!values.length) return ''
+  return Array.from(new Set(values)).join(' / ')
+})
 const inventoryBacklogProducts = ref([])
 
 // 流量排名数据（默认跟随全局：月）
@@ -2587,15 +2578,6 @@ const getRestockTierTagType = (tier) => {
   if (tier === 'deep') return 'danger'
   if (tier === 'mid') return 'warning'
   return 'info'
-}
-
-// 时间戳格式化（最后库存变动时间）
-const formatDateTime = (value) => {
-  if (!value) return '-'
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return String(value)
-  const pad = (n) => String(n).padStart(2, '0')
-  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`
 }
 
 // 获取达成率标签类型
@@ -3274,19 +3256,17 @@ const loadTrafficRanking = async () => {
 }
 
 // 加载库存滞销数据
+// 2026-12-19：积压是**当前状态**指标 ⇒ 不再传 granularity / date
+// （旧实现把库存快照的采集日当期间键，一按月筛就只剩本期重采过的行 ⇒ 整张卡塌成 0）。
 const loadInventoryBacklog = async () => {
   loadingInventory.value = true
   try {
-    const targetDate = normalizeAnchorDate(globalDate.value, globalGranularity.value)
     const response = await api.getBusinessOverviewInventoryBacklog({
-      limit: 20,
-      granularity: globalGranularity.value,
-      date: targetDate || undefined
+      limit: 20
     })
 
     // 响应拦截器已处理success字段，直接使用data
     if (response) {
-      // 合并而不是整体替换：老后端没有 restock_tiers 时也要保留兜底结构
       inventorySummary.value = {
         ...inventorySummary.value,
         ...(response.summary || {})

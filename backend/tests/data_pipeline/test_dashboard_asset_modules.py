@@ -44,10 +44,10 @@ def test_dashboard_module_targets_track_business_overview_refreshing_targets():
 
 
 def test_dashboard_asset_fingerprint_is_stable_across_project_roots(monkeypatch):
-    target_name = "api.inventory_backlog_summary_module"
+    target_name = "mart.inventory_backlog_current"
     sql_rel_path = dashboard_bootstrap.SQL_TARGET_PATHS[target_name]
     sql_bytes = (
-        b"CREATE OR REPLACE VIEW api.inventory_backlog_summary_module AS SELECT 1;"
+        b"CREATE OR REPLACE VIEW mart.inventory_backlog_current AS SELECT 1;"
     )
 
     class FakeTargetPath:

@@ -802,22 +802,37 @@ def test_postgresql_dashboard_router_exposes_compatibility_paths():
 
 def test_postgresql_inventory_backlog_route_returns_summary_payload(monkeypatch):
     class _ServiceStub:
-        async def get_business_overview_inventory_backlog(
-            self,
-            min_days,
-            limit,
-            granularity=None,
-            target_date=None,
-        ):
+        async def get_business_overview_inventory_backlog(self, limit=20):
             return {
-                "summary": {"total_value": 1000, "backlog_30d_value": 300},
+                "summary": {
+                    "total_value": 1000,
+                    "total_sku_count": 1,
+                    "restock_tiers": [
+                        {
+                            "tier": "deep",
+                            "label": "压120天以上",
+                            "threshold_days": 120,
+                            "value": 1000,
+                            "ratio": 100.0,
+                            "row_count": 1,
+                            "sku_count": 1,
+                        }
+                    ],
+                    "data_as_of": {"shopee": "2026-12-19T00:00:00+00:00"},
+                },
                 "top_products": [
                     {
+                        "rank": 1,
                         "platform_code": "shopee",
-                        "platform_sku": "SKU-1",
-                        "estimated_turnover_days": 45,
-                        "risk_level": "medium",
-                        "clearance_priority_score": 123.4,
+                        "product_sku": "PSKU-1",
+                        "product_name": "Alpha",
+                        "warehouse_count": 2,
+                        "available_stock": 10,
+                        "inventory_value": 1000,
+                        "days_since_restock": 200,
+                        "restock_tier": "deep",
+                        "sold_units_30d": 12,
+                        "checklist_dos_sales90": 30.0,
                     }
                 ],
             }
@@ -830,7 +845,6 @@ def test_postgresql_inventory_backlog_route_returns_summary_payload(monkeypatch)
     response = asyncio.run(
         get_business_overview_inventory_backlog_postgresql(
             request=_make_request("/api/dashboard/business-overview/inventory-backlog"),
-            days=30,
             limit=20,
         )
     )
@@ -838,25 +852,26 @@ def test_postgresql_inventory_backlog_route_returns_summary_payload(monkeypatch)
     body = json.loads(response.body.decode("utf-8"))
     assert body["success"] is True
     assert body["data"]["summary"]["total_value"] == 1000
-    assert body["data"]["top_products"][0]["risk_level"] == "medium"
+    assert body["data"]["summary"]["data_as_of"]["shopee"].startswith("2026-12-19")
+    assert body["data"]["top_products"][0]["restock_tier"] == "deep"
+    assert body["data"]["top_products"][0]["warehouse_count"] == 2
 
 
 def test_postgresql_inventory_backlog_route_forwards_limit(monkeypatch):
+    """积压是「此刻的状态」⇒ 只透传 limit，不再透传任何期间参数。"""
     captured = {}
 
     class _ServiceStub:
-        async def get_business_overview_inventory_backlog(
-            self,
-            min_days,
-            limit,
-            granularity=None,
-            target_date=None,
-        ):
-            captured["min_days"] = min_days
+        async def get_business_overview_inventory_backlog(self, limit=20):
             captured["limit"] = limit
-            captured["granularity"] = granularity
-            captured["target_date"] = target_date
-            return {"summary": {"total_value": 1000}, "top_products": []}
+            return {
+                "summary": {
+                    "total_value": 1000,
+                    "restock_tiers": [],
+                    "data_as_of": {},
+                },
+                "top_products": [],
+            }
 
     monkeypatch.setattr(
         "backend.routers.dashboard_api_postgresql.get_postgresql_dashboard_service",
@@ -866,21 +881,13 @@ def test_postgresql_inventory_backlog_route_forwards_limit(monkeypatch):
     response = asyncio.run(
         get_business_overview_inventory_backlog_postgresql(
             request=_make_request("/api/dashboard/business-overview/inventory-backlog"),
-            days=30,
             limit=20,
-            granularity="weekly",
-            date="2026-03-16",
         )
     )
 
     body = json.loads(response.body.decode("utf-8"))
     assert body["success"] is True
-    assert captured == {
-        "min_days": 30,
-        "limit": 20,
-        "granularity": "weekly",
-        "target_date": "2026-03-16",
-    }
+    assert captured == {"limit": 20}
 
 
 @pytest.mark.asyncio
@@ -890,14 +897,15 @@ async def test_postgresql_inventory_backlog_route_uses_extended_singleflight_tim
     cache_calls = []
 
     class _ServiceStub:
-        async def get_business_overview_inventory_backlog(
-            self,
-            min_days,
-            limit,
-            granularity=None,
-            target_date=None,
-        ):
-            return {"summary": {"total_value": 1000}, "top_products": []}
+        async def get_business_overview_inventory_backlog(self, limit=20):
+            return {
+                "summary": {
+                    "total_value": 1000,
+                    "restock_tiers": [],
+                    "data_as_of": {},
+                },
+                "top_products": [],
+            }
 
     class _CacheServiceStub:
         async def get(self, cache_type, **kwargs):
@@ -924,7 +932,7 @@ async def test_postgresql_inventory_backlog_route_uses_extended_singleflight_tim
     ) as client:
         response = await client.get(
             "/api/dashboard/business-overview/inventory-backlog",
-            params={"days": 30, "limit": 20},
+            params={"limit": 20},
         )
 
     assert response.status_code == 200
@@ -932,10 +940,49 @@ async def test_postgresql_inventory_backlog_route_uses_extended_singleflight_tim
         call for call in cache_calls if call[0] == "get_or_set_singleflight"
     )
     assert singleflight_call[1] == "dashboard_inventory_backlog"
-    assert singleflight_call[2]["days"] == "30"
+    # 缓存键里不再有期间参数（积压是当前状态）
     assert singleflight_call[2]["limit"] == "20"
+    assert "days" not in singleflight_call[2]
+    assert "granularity" not in singleflight_call[2]
+    assert "date" not in singleflight_call[2]
     assert singleflight_call[2]["lock_ttl"] >= 60
     assert singleflight_call[2]["wait_timeout"] >= 30
+
+
+@pytest.mark.asyncio
+async def test_postgresql_inventory_backlog_route_rejects_period_params(monkeypatch):
+    """积压是当前状态指标：granularity / date / days 一律拒收（422）。"""
+
+    class _ServiceStub:
+        async def get_business_overview_inventory_backlog(self, limit=20):
+            return {
+                "summary": {
+                    "total_value": 0,
+                    "restock_tiers": [],
+                    "data_as_of": {},
+                },
+                "top_products": [],
+            }
+
+    monkeypatch.setattr(
+        "backend.routers.dashboard_api_postgresql.get_postgresql_dashboard_service",
+        lambda: _ServiceStub(),
+    )
+
+    app = FastAPI()
+    app.state.dashboard_assets_report = {"ready": True}
+    app.include_router(router)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        response = await client.get(
+            "/api/dashboard/business-overview/inventory-backlog",
+            params={"granularity": "monthly", "date": "2026-12-01"},
+        )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize(
@@ -947,7 +994,6 @@ async def test_postgresql_inventory_backlog_route_uses_extended_singleflight_tim
                 "request": _make_dashboard_not_ready_request(
                     "/api/dashboard/business-overview/inventory-backlog"
                 ),
-                "days": 30,
                 "limit": 20,
             },
         ),

@@ -82,10 +82,8 @@ _WARMUP_SPEC: Dict[str, Tuple[str, Dict[str, Any]]] = {
         "dashboard_inventory_backlog",
         {
             # Keep cache key aligned with backend/routers/dashboard_api_postgresql.py
-            "days": 30,
+            # 2026-12-19：积压是**当前状态**指标，缓存键里不再有期间参数。
             "limit": 20,
-            "granularity": "monthly",
-            "date": lambda: _current_month(),
         },
     ),
     "business_overview_operational_metrics": (
@@ -258,12 +256,9 @@ async def _query_postgresql_dashboard(
             dimension=params.get("dimension", "visitor"),
         )
     if target_name == "business_overview_inventory_backlog":
-        days = params.get("days")
+        # 2026-12-19：积压不再接受期间参数（days / granularity / target_date）。
         return await service.get_business_overview_inventory_backlog(
-            min_days=int(days) if days else 30,
             limit=int(params.get("limit")) if params.get("limit") else 20,
-            granularity=params.get("granularity"),
-            target_date=params.get("date"),
         )
     if target_name == "business_overview_operational_metrics":
         return await service.get_business_overview_operational_metrics(

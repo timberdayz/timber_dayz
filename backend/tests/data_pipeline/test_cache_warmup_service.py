@@ -46,12 +46,9 @@ async def test_cache_warmup_uses_postgresql_service_when_router_enabled(monkeypa
 
         async def get_business_overview_inventory_backlog(
             self,
-            min_days,
-            limit,
-            granularity=None,
-            target_date=None,
+            limit=20,
         ):
-            called.append(("inventory_backlog", min_days, limit))
+            called.append(("inventory_backlog", limit))
             return []
 
         async def get_business_overview_operational_metrics(
@@ -78,7 +75,7 @@ async def test_cache_warmup_uses_postgresql_service_when_router_enabled(monkeypa
     assert any(item[0] == "dashboard_business_overview_bootstrap" for item in stored)
     assert any(item[0] == "dashboard_kpi" for item in stored)
     assert any(call[0] == "kpi" for call in called)
-    assert ("inventory_backlog", 30, 20) in called
+    assert ("inventory_backlog", 20) in called
 
 
 @pytest.mark.asyncio

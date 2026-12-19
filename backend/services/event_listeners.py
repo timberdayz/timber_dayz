@@ -47,7 +47,6 @@ DATA_INGESTED_PIPELINE_TARGETS: Dict[str, list[str]] = {
         "api.business_overview_shop_racing_module",
         "api.business_overview_shop_racing_monthly_module",
         "api.business_overview_traffic_ranking_module",
-        "api.business_overview_inventory_backlog_module",
         "api.business_overview_operational_metrics_module",
     ],
     "analytics": [
@@ -67,7 +66,7 @@ DATA_INGESTED_PIPELINE_TARGETS: Dict[str, list[str]] = {
         "mart.spu_operating_current",
     ],
     "inventory": [
-        "api.business_overview_inventory_backlog_module",
+        "mart.inventory_backlog_current",
         "mart.spu_operating_current",
     ],
     "services": [

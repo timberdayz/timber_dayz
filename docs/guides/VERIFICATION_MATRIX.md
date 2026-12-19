@@ -49,7 +49,7 @@ not gate the release. Fix it in the post-launch V2 rebuild — the fix is to mak
 loader restore `os.environ` after the test (or to use `monkeypatch.setenv` for the values
 it writes).
 
-### Inventory backlog age-tier mismatch (post-launch V2 debt, recorded 2026-11-04)
+### Inventory backlog age-tier mismatch — **已解决（2026-12-19）**
 
 `api.inventory_backlog_summary_module` buckets stock by `days_since_restock` as
 active `<30`, mid `90-180`, deep `>=180`, which leaves **30-90 days unbucketed**, while the
@@ -61,10 +61,20 @@ as `mid=0, deep=0, active=30` on the dashboard card, and a further 321 rows
 `total_value` is a full total while its row/SKU counters cover only 30 rows, so the card
 reads as "almost no backlog" while the clearance list holds 513 SKUs.
 
-Non-blocking: the underlying data is correct, only the display buckets disagree. Fix it in
-the post-launch V2 rebuild by aligning the view buckets with
-`finance.sku_pricing_policies` (or adding the 30-90 band). Do **not** change the
-`days_since_restock` source or the clearance criterion — the current numbers are real.
+**已解决**：2026-12-19 的「库存积压 SSOT 重建」把积压事实层换成
+`mart.inventory_backlog_current`（只读 `mart.inventory_state`），分档统一到
+`finance.sku_pricing_policies` 门槛 + Python 唯一实现，汇总变成 5 档互斥可加
+（含「不可算」一档），看板与库存概览页走同一个服务。
+详见 `docs/superpowers/plans/2026-12-19-inventory-backlog-ssot-rebuild.md`。
+
+### 计划 B：商品中心 / SKU 滞销榜的库龄迁移（post-launch V2 debt, recorded 2026-12-19）
+
+`backend/services/inventory/inventory_restock_query_service.py` 与
+`sql/api_modules/sku_clearance_ranking_module.sql` 仍用
+`CURRENT_DATE - stock_added_at` 在 SQL 侧算库龄（= 第二份口径）。
+2026-12-19 起由 `backend/tests/test_inventory_backlog_ssot_gates.py` 的例外清单
+**冻结**（只许缩短，不许增长）。迁移它们会改动商品中心最低售价的输入，
+可能触发调价通知 ⇒ 需要业务单独签字，**不在本次发版范围内**。
 
 ## Frontend Changes
 

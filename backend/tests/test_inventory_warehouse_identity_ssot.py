@@ -142,10 +142,14 @@ def test_mart_inventory_state_bootstrap_declares_warehouse_code() -> None:
     assert "ix_inventory_state_warehouse_code" in body
 
 
-def test_backlog_base_carries_state_warehouse_code() -> None:
-    """滞销基表必须把状态层已归一的仓码带出来（此前整条链拿不到仓）。"""
-    body = _read_repo_file("sql/mart/inventory_backlog_base.sql")
-    assert "s.warehouse_code" in body, "滞销基表没有取状态层的 warehouse_code"
+def test_backlog_fact_view_carries_state_warehouse_code() -> None:
+    """积压事实层必须把状态层已归一的仓码带出来（此前整条链拿不到仓）。
+
+    2026-12-19：事实层从 ``mart.inventory_backlog_base`` 换成
+    ``mart.inventory_backlog_current``（只读状态层）。
+    """
+    body = _read_repo_file("sql/mart/inventory_backlog_current.sql")
+    assert "s.warehouse_code" in body, "积压事实层没有取状态层的 warehouse_code"
 
 
 # ---------------------------------------------------------------------------
