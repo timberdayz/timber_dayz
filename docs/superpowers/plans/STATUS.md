@@ -55,6 +55,10 @@
     downgrade 不可逆（监控行是运行期记账，恢复即制造编造的监控状态）。
   - **本地真库实跑**：`alembic upgrade head` ⇒ 3 个旧视图消失、freshness 僵尸行 3→0、
     lineage 僵尸边 7→0。
+  - **生产已发版并验收（2026-12-19 实测）**：run 50463590702 全绿；7 容器全 healthy、镜像全 v7.49.1、
+    `/api/healthz/ready` = ready / dashboard=ready；`deploy-logs` 只有**一个**新批次 20261219_161939；
+    迁移链头 = current_schema_20261248_...；**僵尸行已清零**（freshness 3→0、lineage 7→0）；
+    积压数据未变（511 行 / 506 SKU / ¥231,832.19）；nginx 0 笔 5xx。
   - **上一版 v7.49.0**（库存积压与滞销风险模块重建）已上线并验收，证据见 archive。
 - **v7.49.0 主改动（2026-12-19 上线并验收通过）**
   - 流水线 run 50460434202 全绿；7 容器全 healthy，镜像全 v7.49.0，
@@ -74,6 +78,13 @@
 ## 已知未落地项
 
 （2026-11-11 复核新增，**必须留档** —— `CHANGELOG.md` 有两处引用本章节）
+
+### 模块退役没清监控登记行（B 成本 / 语义别名等，2026-12-19 实测发现）
+
+生产监控页仍有 **7** 个 `status=missing` 目标，**与积压模块无关**：B 成本四视图
+（v7.48.0 的 `20261245` 留下的）+ `semantic.alias_registry` /
+`semantic.shop_identity_resolver` / `semantic.warehouse_resolver`；根因同型、修法已成型，
+但按 PRE_LAUNCH_RULES「不把无关修复夹带进本批」⇒ 单独排期。
 
 ### 订单域 GMV 虚高（2026-12-01 实测并定位；**v7.43.0 已落地并完成重采复核**，仅剩口径议题待业务拍板）
 

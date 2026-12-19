@@ -48,6 +48,28 @@
 2. **库存采集是月度节奏**，平台水位线天然滞后日历 1~1.5 个月；
    积压卡现在会显示「数据截至 2026-11-14」—— 采集停更与否请另立事项排查。
 
+### 五、生产部署与验收（2026-12-19 实测）
+
+- **流水线**：GitHub Actions `deploy-production.yml` run **50463590702** 全绿
+  —— Validate Data Flow (Release Gate) ✓ 1m45s / Build and Push Images ✓ 6m08s /
+  Deploy to Production (Tag Release) ✓ 5m02s。
+- **容器**：7 个全 healthy，应用容器镜像全 **v7.49.1**，容器内 `/app/VERSION` = v7.49.1；
+  内外网 `/api/healthz/ready` = `ready` / `v7.49.1` / `database=connected` / `dashboard=ready`。
+- **单批次**：`deploy-logs` 只有**一个**新批次 `20261219_161939`
+  （上一版 v7.49.0 是 20261219_154431）。
+- **迁移已应用**：生产 `current_schema_alembic_version` =
+  `current_schema_20261248_cleanup_backlog_monitoring_rows`。
+- **僵尸行已清零（只读 SQL 实测）**：`ops.data_freshness_log` 里三个已下线视图的行 = **0**、
+  `ops.data_lineage_registry` 里指向它们的边 = **0**；
+  新视图 `mart.inventory_backlog_current` 的刷新记录行 = **1**（保留）。
+- **积压数据未变**：511 行 / 506 个 SKU / 总货值 **¥231,832.19**；
+  **五档货值之和 = 总货值 ✓、五档 SKU 数之和 = 总 SKU 数 ✓**。
+- **nginx**：全量访问日志 **0 笔 5xx**。
+- **顺带核实（既有欠债，本批不修）**：监控页仍有 **7** 个 `status=missing` 目标，
+  全部与积压模块无关（B 成本 4 个视图 + 语义别名/仓库解析器 3 个），
+  是 v7.48.0 及更早的模块退役没清监控登记行留下的 ⇒ 记入「已知未落地项」，
+  按 PRE_LAUNCH_RULES 不夹带进本批。
+
 ## [v7.49.0] - 2026-12-19 - 库存积压与滞销风险模块重建：口径收敛为「状态层 + 唯一实现」
 
 > **数据库迁移**：新增一条迁移 current_schema_20261247_drop_legacy_inventory_backlog_views，

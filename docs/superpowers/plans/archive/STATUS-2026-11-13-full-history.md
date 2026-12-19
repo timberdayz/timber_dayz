@@ -2541,6 +2541,10 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
     downgrade 不可逆（监控行是运行期记账，恢复即制造编造的监控状态）。
   - **本地真库实跑**：`alembic upgrade head` ⇒ 3 个旧视图消失、freshness 僵尸行 3→0、
     lineage 僵尸边 7→0。
+  - **生产已发版并验收（2026-12-19 实测）**：run 50463590702 全绿；7 容器全 healthy、镜像全 v7.49.1、
+    `/api/healthz/ready` = ready / dashboard=ready；`deploy-logs` 只有**一个**新批次 20261219_161939；
+    迁移链头 = current_schema_20261248_...；**僵尸行已清零**（freshness 3→0、lineage 7→0）；
+    积压数据未变（511 行 / 506 SKU / ¥231,832.19）；nginx 0 笔 5xx。
   - **上一版 v7.49.0**（库存积压与滞销风险模块重建）已上线并验收，证据见 archive。
 - **v7.49.0 主改动（2026-12-19 上线并验收通过）**
   - 流水线 run 50460434202 全绿；7 容器全 healthy，镜像全 v7.49.0，
