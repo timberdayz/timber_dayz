@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const apiPath = path.resolve(__dirname, '../src/api/collection.js')
 const viewPath = path.resolve(__dirname, '../src/domains/collection/views/collection/CollectionConfig.vue')
+const constantsPath = path.resolve(__dirname, '../src/constants/collection.js')
 
 const apiSource = fs.readFileSync(apiPath, 'utf8')
 const viewSource = fs.readFileSync(viewPath, 'utf8')
+const constantsSource = fs.readFileSync(constantsPath, 'utf8')
 
 test('collection api exposes current-config workbench endpoints', () => {
   assert.equal(apiSource.includes('getConfigTemplates'), true)
@@ -36,7 +38,10 @@ test('collection config workbench renders main-account current-config shop layou
   assert.equal(viewSource.includes('saveCurrentConfigFromWorkbench'), true)
   assert.equal(viewSource.includes('setCurrentConfigToAvailableDay'), true)
   assert.equal(viewSource.includes('applyTimeSelectionCurrentGranularity'), true)
-  assert.equal(viewSource.includes('全部按月自定义'), true)
+  // ⚠ 2026-12-21：粒度文案的真源已收敛到 constants/collection.js
+  // （组件里不再各写一份 if/else 文案）⇒ 断言跟着真源走。
+  assert.equal(constantsSource.includes('全部按月自定义'), true)
+  assert.equal(constantsSource.includes('执行当月采集'), true)
   assert.equal(viewSource.includes('全部到最近可采集日'), true)
   assert.equal(viewSource.includes('全部主账号推进到下一月'), false)
   assert.equal(viewSource.includes('toggleGranularitySchedule'), true)

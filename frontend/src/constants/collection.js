@@ -70,6 +70,103 @@ export const normalizeConfigGranularity = (config = {}) => {
   return 'daily'
 }
 
+// ---------------------------------------------------------------------------
+// 粒度（daily / weekly / monthly）单点定义
+//
+// ⚠ 2026-12-21：粒度枚举、标签、日期选项、批量文案**只在这里定义一次**，
+//    页面组件一律查表，不再散落 if/else —— 原来同一套粒度判断散在
+//    CollectionConfig.vue 的 4 处（标签 / 日期选项 / 批量文案 / 表单初值），
+//    新增粒度要改 4 个地方。
+//
+// ⚠ **不要**把「页面默认选中哪个粒度」和「数据缺省粒度」混为一谈：
+//    - 本节的 DEFAULT_ACTIVE_GRANULARITY 是**纯视图状态**（打开页面选中哪个 tab）；
+//    - normalizeConfigGranularity 的兜底 'daily' 是**数据契约**（老配置没有
+//      granularity 字段时归一成什么）—— 后者**不能**跟着视图默认值改，
+//      否则历史无 granularity 字段的配置会被重新归类。
+//
+// 后端真源：
+//   - 枚举 / preset 映射：backend/services/collection_contracts.py
+//   - 定时 cron + 描述：backend/domains/collection/routers/collection_schedule.py
+// 两侧一致性由 tests/unit/test_collection_granularity_ssot.py 守护。
+// ---------------------------------------------------------------------------
+
+export const GRANULARITY_OPTIONS = [
+  { label: '日采集', value: 'daily' },
+  { label: '周采集', value: 'weekly' },
+  { label: '月采集', value: 'monthly' }
+]
+
+export const GRANULARITY_VALUES = GRANULARITY_OPTIONS.map((item) => item.value)
+
+/** 页面**默认选中**的粒度（纯视图状态）。 */
+export const DEFAULT_ACTIVE_GRANULARITY = 'monthly'
+
+export const GRANULARITY_LABELS = {
+  daily: '日采集',
+  weekly: '周采集',
+  monthly: '月采集'
+}
+
+export const getGranularityLabel = (granularity) =>
+  GRANULARITY_LABELS[String(granularity || '').toLowerCase()] || granularity || '-'
+
+/** 各粒度可选的日期区间类型（下拉选项的唯一来源）。 */
+export const GRANULARITY_DATE_OPTIONS = {
+  daily: [
+    { label: '昨天（06:00 后采最近可用数据）', value: 'dynamic:previous_day' },
+    { label: '昨天', value: 'yesterday' },
+    { label: '今天', value: 'today' },
+    { label: '按日自定义', value: 'custom' }
+  ],
+  weekly: [
+    { label: '本周累计到最近可采集日', value: 'dynamic:current_week_to_available_day' },
+    { label: '最近7天', value: 'last_7_days' },
+    { label: '按周自定义', value: 'custom' }
+  ],
+  monthly: [
+    { label: '本月累计到最近可采集日', value: 'dynamic:current_month_to_available_day' },
+    { label: '最近30天', value: 'last_30_days' },
+    { label: '按月自定义', value: 'custom' }
+  ]
+}
+
+export const getGranularityDateOptions = (granularity) =>
+  GRANULARITY_DATE_OPTIONS[String(granularity || '').toLowerCase()] || []
+
+/** 批量「自定义时间」按钮文案。 */
+export const GRANULARITY_BULK_CUSTOM_LABEL = {
+  daily: '全部按日自定义',
+  weekly: '全部按周自定义',
+  monthly: '全部按月自定义'
+}
+
+/** 批量「立即执行」按钮文案。 */
+export const GRANULARITY_BULK_RUN_LABEL = {
+  daily: '执行最近可采集日采集',
+  weekly: '执行当前周采集',
+  monthly: '执行当月采集'
+}
+
+export const getGranularityBulkCustomLabel = (granularity) =>
+  GRANULARITY_BULK_CUSTOM_LABEL[String(granularity || '').toLowerCase()] || ''
+
+export const getGranularityBulkRunLabel = (granularity) =>
+  GRANULARITY_BULK_RUN_LABEL[String(granularity || '').toLowerCase()] || ''
+
+/** 粒度筛选标签（表格里的 preset 文案）。 */
+export const GRANULARITY_PRESET_LABELS = {
+  today: '今天',
+  yesterday: '昨天',
+  last_7_days: '最近7天',
+  last_30_days: '最近30天'
+}
+
+/** 读取合法的粒度值，非法值一律回落到默认值。 */
+export const normalizeGranularityValue = (value, fallback = DEFAULT_ACTIVE_GRANULARITY) => {
+  const normalized = String(value || '').toLowerCase()
+  return GRANULARITY_VALUES.includes(normalized) ? normalized : fallback
+}
+
 export const normalizeDomainSubtypeMap = (rawValue) => {
   if (!rawValue) return {}
   if (Array.isArray(rawValue)) {

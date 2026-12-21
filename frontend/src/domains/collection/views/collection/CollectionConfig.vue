@@ -7,22 +7,19 @@
     <div class="page-header">
       <div>
         <h2>采集配置管理</h2>
-        <p class="page-subtitle">按主账号维护当前配置，统一设置采集时间，并直接在店铺工作区完成例外管理。</p>
-      </div>
-      <div class="header-actions">
-        <el-button @click="backfillLegacyTemplates">回填旧配置</el-button>
-        <el-button type="primary" :disabled="!selectedMainAccountCard" @click="openCurrentConfigDialog">
-          {{ currentConfigSummary ? '编辑当前配置' : '快速创建配置' }}
-        </el-button>
       </div>
     </div>
 
     <el-card class="granularity-card">
       <div class="granularity-toolbar">
         <el-radio-group v-model="activeGranularity" size="large">
-          <el-radio-button label="daily">日采集</el-radio-button>
-          <el-radio-button label="weekly">周采集</el-radio-button>
-          <el-radio-button label="monthly">月采集</el-radio-button>
+          <el-radio-button
+            v-for="option in granularityOptions"
+            :key="option.value"
+            :label="option.value"
+          >
+            {{ option.label }}
+          </el-radio-button>
         </el-radio-group>
 
         <div class="filter-bar">
@@ -49,6 +46,20 @@
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
+
+          <el-dropdown trigger="click" @command="handleGranularityToolCommand">
+            <el-button size="small">
+              更多操作
+              <el-icon><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="backfill">
+                  回填旧配置（一次性迁移）
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </div>
 
@@ -616,24 +627,33 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { CopyDocument, Edit, MagicStick, Plus, Refresh } from '@element-plus/icons-vue'
+import { ArrowDown, CopyDocument, Edit, MagicStick, Plus, Refresh } from '@element-plus/icons-vue'
 import collectionApi from '@/api/collection'
 import {
+  DEFAULT_ACTIVE_GRANULARITY,
+  GRANULARITY_OPTIONS,
   buildDynamicTimeWindowPreview,
   buildAutoSelectedSubDomains,
   buildTimeSelectionPayload,
+  getDatePresetLabel,
   getDefaultDynamicDateRangeType,
   getUiDateRangeTypeFromTimeSelection,
   getAvailableDomainOptions,
   getSelectedSubtypeDomains,
   getSubtypeOptions,
+  getGranularityBulkCustomLabel,
+  getGranularityBulkRunLabel,
+  getGranularityDateOptions,
+  getGranularityLabel,
   normalizeConfigGranularity,
   normalizeDomainSubtypeMap,
+  normalizeGranularityValue,
 } from '@/constants/collection'
 
 const router = useRouter()
+const route = useRoute()
 const loading = ref(false)
 const accountsLoading = ref(false)
 const coverageLoading = ref(false)
@@ -650,7 +670,45 @@ const shopTableRef = ref(null)
 const editableCurrentConfigId = ref(null)
 const editableShopScopes = ref([])
 
-const activeGranularity = ref('daily')
+//: 粒度选择的持久化 key —— 刷新 / 重新进入页面后保持上次选择。
+//:
+//! ⚠ 2026-12-21：默认粒度改为**月采集**（业务主视角与其它页面一致：
+//!    BusinessOverview / ExpenseManagement 默认都是 monthly）。
+//!    这里改的只是**视图默认值**，与「数据缺省粒度」无关 —— 后者仍以
+//!    daily 兜底（normalizeConfigGranularity / 后端 _resolve_config_granularity），
+//!    避免把历史无 granularity 字段的老配置重新归类。
+const GRANULARITY_STORAGE_KEY = 'collection-config.active-granularity'
+
+function readStoredGranularity() {
+  // 1) URL query 优先（可分享 / 可收藏）
+  const fromQuery = normalizeGranularityValue(route.query.granularity, '')
+  if (fromQuery) return fromQuery
+  // 2) 本地存储
+  try {
+    const stored = window.localStorage.getItem(GRANULARITY_STORAGE_KEY)
+    const normalized = normalizeGranularityValue(stored, '')
+    if (normalized) return normalized
+  } catch (error) {
+    // localStorage 不可用（隐私模式 / 被禁用）⇒ 静默降级到默认值
+  }
+  // 3) 默认粒度
+  return DEFAULT_ACTIVE_GRANULARITY
+}
+
+function persistActiveGranularity(value) {
+  try {
+    window.localStorage.setItem(GRANULARITY_STORAGE_KEY, value)
+  } catch (error) {
+    // 持久化失败不影响使用
+  }
+  if (route.query.granularity !== value) {
+    router
+      .replace({ query: { ...route.query, granularity: value } })
+      .catch(() => {})
+  }
+}
+
+const activeGranularity = ref(readStoredGranularity())
 const selectedMainAccountKey = ref('')
 const shopSearch = ref('')
 const onlyExceptionShops = ref(false)
@@ -690,24 +748,21 @@ const form = reactive({
 
 const temporaryRunForm = reactive({
   scope_mode: 'selected',
-  date_range_type: getDefaultDynamicDateRangeType('daily'),
+  date_range_type: getDefaultDynamicDateRangeType(activeGranularity.value),
   execution_mode: 'headless',
 })
 
+const granularityOptions = GRANULARITY_OPTIONS
 const activeGranularityLabel = computed(() => getGranularityLabel(activeGranularity.value))
 const configuredMainAccountCount = computed(() =>
   mainAccountCards.value.filter((card) => card.isConfigured).length
 )
-const bulkCustomTimeSelectionLabel = computed(() => {
-  if (activeGranularity.value === 'monthly') return '全部按月自定义'
-  if (activeGranularity.value === 'weekly') return '全部按周自定义'
-  return '全部按日自定义'
-})
-const bulkRunCurrentGranularityLabel = computed(() => {
-  if (activeGranularity.value === 'monthly') return '执行当月采集'
-  if (activeGranularity.value === 'weekly') return '执行当前周采集'
-  return '执行最近可采集日采集'
-})
+const bulkCustomTimeSelectionLabel = computed(() =>
+  getGranularityBulkCustomLabel(activeGranularity.value)
+)
+const bulkRunCurrentGranularityLabel = computed(() =>
+  getGranularityBulkRunLabel(activeGranularity.value)
+)
 const platformOptions = computed(() => {
   const options = new Map()
   for (const account of flatAccounts.value || []) {
@@ -730,11 +785,13 @@ const currentCoverageSummary = computed(() => {
   }
 })
 
+// ⚠ 2026-12-21：调度描述**只认后端下发的 description**
+// （``GRANULARITY_SCHEDULE_PRESETS`` 是唯一真源）。前端原来还留着一份
+// 硬编码副本（daily / weekly / monthly 三行 cron 文案）⇒ 后端改 cron 后
+// 那份副本会**说谎** ⇒ 删掉，缺失时显示「未配置定时」而不是编一个 cron。
 const currentGranularityScheduleDescription = computed(() => {
-  if (granularitySchedule.value?.description) return granularitySchedule.value.description
-  if (activeGranularity.value === 'daily') return '每天 07:00 自动采集昨天'
-  if (activeGranularity.value === 'weekly') return '每周一 09:00 自动采集上周'
-  return '每天 09:00 自动采集当月累计到最近可采集日'
+  const description = String(granularitySchedule.value?.description || '').trim()
+  return description || '未配置定时'
 })
 
 const formDynamicTimeWindowPreview = computed(() =>
@@ -894,28 +951,9 @@ const temporaryRunTargets = computed(() => {
 })
 
 const dialogMainAccountOptions = computed(() => buildMainAccountOptions(dialogAccounts.value, form.platform))
-const currentGranularityDateOptions = computed(() => {
-  if (activeGranularity.value === 'daily') {
-    return [
-      { label: '昨天（06:00 后采最近可用数据）', value: 'dynamic:previous_day' },
-      { label: '昨天', value: 'yesterday' },
-      { label: '今天', value: 'today' },
-      { label: '按日自定义', value: 'custom' },
-    ]
-  }
-  if (activeGranularity.value === 'weekly') {
-    return [
-      { label: '本周累计到最近可采集日', value: 'dynamic:current_week_to_available_day' },
-      { label: '最近7天', value: 'last_7_days' },
-      { label: '按周自定义', value: 'custom' },
-    ]
-  }
-  return [
-    { label: '本月累计到最近可采集日', value: 'dynamic:current_month_to_available_day' },
-    { label: '最近30天', value: 'last_30_days' },
-    { label: '按月自定义', value: 'custom' },
-  ]
-})
+const currentGranularityDateOptions = computed(() =>
+  getGranularityDateOptions(activeGranularity.value)
+)
 
 watch(mainAccountCards, (value) => {
   if (!value.length) {
@@ -935,7 +973,8 @@ watch(
   { immediate: true }
 )
 
-watch(activeGranularity, async () => {
+watch(activeGranularity, async (value) => {
+  persistActiveGranularity(value)
   resetCurrentConfigForm()
   await reloadPageData()
 })
@@ -994,30 +1033,17 @@ function getPlatformLabel(platform) {
   return labels[normalizePlatformCode(platform)] || platform || '-'
 }
 
-function getGranularityLabel(granularity) {
-  const labels = {
-    daily: '日采集',
-    weekly: '周采集',
-    monthly: '月采集',
-  }
-  return labels[granularity] || granularity
-}
+// ⚠ 2026-12-21：粒度标签改用 constants 的单点定义
+// （``getGranularityLabel``），删掉组件内这份副本。
 
 function getDateRangeLabel(value) {
-  const labels = {
-    'dynamic:previous_day': '昨天',
-    'dynamic:current_week_to_available_day': '本周累计到最近可采集日',
-    'dynamic:current_month_to_available_day': '本月累计到最近可采集日',
-    auto_prev_day: '昨天',
-    auto_week_to_date: '本周累计到最近可采集日',
-    auto_month_to_date: '本月累计到最近可采集日',
-    today: '今天',
-    yesterday: '昨天',
-    last_7_days: '最近7天',
-    last_30_days: '最近30天',
-    custom: activeGranularityLabel.value.replace('采集', '') + '自定义',
+  // ⚠ 2026-12-21：preset 文案收敛到 constants 的 ``getDatePresetLabel``，
+  // 删掉组件内这份重复的 labels 映射（dynamic:* 与 auto_* 两套都要覆盖）。
+  if (value === 'custom') {
+    return activeGranularityLabel.value.replace('采集', '') + '自定义'
   }
-  return labels[value] || value
+  const presetLabel = getDatePresetLabel(value)
+  return presetLabel === value ? value : presetLabel
 }
 
 function resolveConfigDateRangeTypeForForm(config) {
@@ -1526,7 +1552,26 @@ async function createFutureBatches() {
   }
 }
 
+// ⚠ 2026-12-21：回填是**一次性数据迁移**动作，已从页面顶部移到
+// 「更多操作」下拉菜单，并加二次确认 —— 原来它在页面右上角常驻，
+// 容易被误当成日常操作。
+async function handleGranularityToolCommand(command) {
+  if (command === 'backfill') {
+    await backfillLegacyTemplates()
+  }
+}
+
 async function backfillLegacyTemplates() {
+  try {
+    await ElMessageBox.confirm(
+      '回填会把历史采集配置补成模板并挂接批次，属于一次性数据迁移操作。确认继续？',
+      '回填旧配置',
+      { type: 'warning', confirmButtonText: '确认回填', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    // 用户取消
+    return
+  }
   try {
     const result = await collectionApi.backfillLegacyConfigTemplates()
     ElMessage.success(`已回填模板 ${result.created_template_count || 0} 条，挂接批次 ${result.attached_batch_count || 0} 条`)
