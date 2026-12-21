@@ -306,13 +306,20 @@ def test_date_applied_budget_is_configurable_and_wider_than_2s() -> None:
 # ---------------------------------------------------------------------------
 
 _FIELD_PREFIX = 'input[placeholder="'
-_FIELD_SUFFIX = '"]:visible'
 
 
 def _placeholder_of(selector: str) -> str | None:
-    if selector.startswith(_FIELD_PREFIX) and selector.endswith(_FIELD_SUFFIX):
-        return selector[len(_FIELD_PREFIX) : -len(_FIELD_SUFFIX)]
-    return None
+    """从 ``input[placeholder="X"]``（可带 ``:visible``）里取出 X。"""
+    if not selector.startswith(_FIELD_PREFIX):
+        return None
+    tail = selector[len(_FIELD_PREFIX) :]
+    if tail.endswith('"]:visible'):
+        tail = tail[: -len('"]:visible')]
+    elif tail.endswith('"]'):
+        tail = tail[:-2]
+    else:
+        return None
+    return tail
 
 
 class _PanelFieldLocator:
@@ -326,6 +333,9 @@ class _PanelFieldLocator:
             self._page.lookups.get(self._placeholder, 0) + 1
         )
         return 1 if self._page.mounted(self._placeholder) else 0
+
+    async def is_visible(self) -> bool:
+        return self._page.panel_visible() and self._page.mounted(self._placeholder)
 
     async def fill(self, value: str, timeout: int | None = None) -> None:
         if not self._page.mounted(self._placeholder):
@@ -355,6 +365,9 @@ class _PanelLocator:
         self._page = page
         self.first = self
 
+    def nth(self, index: int) -> "_PanelLocator":  # noqa: ARG002
+        return self
+
     async def count(self) -> int:
         return 1 if self._page.panel_exists else 0
 
@@ -363,6 +376,13 @@ class _PanelLocator:
 
     def get_by_role(self, role: str, name: str) -> _ConfirmButton:
         return _ConfirmButton(self._page)
+
+    def locator(self, selector: str) -> "_PanelFieldLocator":
+        """面板**内部**按 placeholder 取输入框。"""
+        placeholder = _placeholder_of(selector)
+        if placeholder is None:
+            raise AssertionError(f"unexpected panel.locator({selector!r})")
+        return _PanelFieldLocator(self._page, placeholder)
 
 
 class _MissingLocator:
@@ -402,7 +422,7 @@ class _PanelPage:
         placeholder = _placeholder_of(selector)
         if placeholder is not None:
             return _PanelFieldLocator(self, placeholder)
-        if selector == ".jx-picker-panel":
+        if selector in (".jx-picker-panel", ".jx-picker-panel:visible"):
             return _PanelLocator(self)
         return _MissingLocator()
 
@@ -439,9 +459,10 @@ async def test_panel_input_mounting_late_is_retried_not_abandoned() -> None:
     component = MiaoshouDatePicker(_ctx(), selectors=OrdersSelectors())
     page = _PanelPage(mount_delay=2)
 
-    ok = await component._fill_panel_field(page, "开始日期", "2026-12-01")
+    ok, reason = await component._fill_panel_field(page, "开始日期", "2026-12-01")
 
     assert ok is True
+    assert reason == ""
     assert page.values["开始日期"] == "2026-12-01"
 
 

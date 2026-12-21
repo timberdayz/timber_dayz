@@ -471,10 +471,18 @@ class _PanelConfirmLocator(_FakeLocator):
         super().__init__()
         self._page = page
 
-    async def click(self, timeout: int | None = None) -> None:
+    async def click(self, timeout: int | None = None, force: bool = False) -> None:
         await super().click(timeout=timeout)
-        self._page.inline_start.current_value = self._page.start_time.current_value
-        self._page.inline_end.current_value = self._page.end_time.current_value
+        # 行内区间框显示的是「日期 + 时间」拼起来的完整时间戳
+        self._page.inline_start.current_value = (
+            f"{self._page.start_date.current_value} "
+            f"{self._page.start_time.current_value}"
+        )
+        self._page.inline_end.current_value = (
+            f"{self._page.end_date.current_value} {self._page.end_time.current_value}"
+        )
+        # 点「确定」后面板随即关闭
+        self._page.panel_open = False
 
 
 class _PanelTriggerLocator(_FakeLocator):
@@ -484,39 +492,70 @@ class _PanelTriggerLocator(_FakeLocator):
         super().__init__()
         self._page = page
 
-    async def click(self, timeout: int | None = None) -> None:
+    async def click(self, timeout: int | None = None, force: bool = False) -> None:
         await super().click(timeout=timeout)
         self._page.panel_open = True
 
 
 class _PanelNode:
-    """``div.jx-picker-panel`` 替身（只暴露「确定」按钮）。"""
+    """``div.jx-picker-panel`` 替身（面板本身 + 里面的四个输入框）。
 
-    def __init__(self, page: "_PanelDatePage") -> None:
+    ⚠ ``visible_only`` 模拟 Playwright 的 ``:visible`` 伪类：**面板收起时
+    匹配数为 0**（真实页面上面板结构一直在 DOM 里，只是收起时不可见）。
+    """
+
+    def __init__(self, page: "_PanelDatePage", *, visible_only: bool = False) -> None:
         self._page = page
+        self._visible_only = visible_only
 
     @property
     def first(self) -> "_PanelNode":
         return self
 
+    def nth(self, index: int) -> "_PanelNode":  # noqa: ARG002
+        return self
+
     async def count(self) -> int:
+        if self._visible_only and not self._page.panel_open:
+            return 0
         return 1
 
     async def is_visible(self) -> bool:
-        return True
+        return self._page.panel_open
 
     def get_by_role(self, role: str, name=None):  # noqa: ANN001
         if role == "button" and name == "确定":
             return self._page.confirm
         raise AssertionError(f"unexpected panel.get_by_role({role!r}, {name!r})")
 
+    def locator(self, selector: str):  # noqa: ANN001
+        """面板**内部**按 placeholder 取输入框。"""
+        if selector.startswith('input[placeholder="'):
+            placeholder = selector.split('"')[1]
+            return {
+                "开始日期": self._page.start_date,
+                "开始时间": self._page.start_time,
+                "结束日期": self._page.end_date,
+                "结束时间": self._page.end_time,
+            }[placeholder]
+        raise AssertionError(f"unexpected panel.locator({selector!r})")
+
 
 class _InlineDisplayLocator(_FakeLocator):
-    """combobox 回读：真实页面里它的值就是行内区间框的值。"""
+    """行内区间框（combobox）：既是**区间值的载体**，也是**打开面板的触发器**。
 
-    def __init__(self, source: _FakeLocator) -> None:
+    ⚠ 2026-12-21 真实页面取证：妙手行内区间框的 ``placeholder`` 就是
+    「开始时间 / 结束时间」，且它 ``role=combobox`` ⇒ 点击它会打开日期面板。
+    """
+
+    def __init__(self, source: _FakeLocator, page: "_PanelDatePage") -> None:
         super().__init__()
         self._source = source
+        self._page = page
+
+    async def click(self, timeout: int | None = None, force: bool = False) -> None:
+        await super().click(timeout=timeout)
+        self._page.panel_open = True
 
     async def input_value(self) -> str:
         return self._source.current_value
@@ -528,26 +567,33 @@ class _InlineDisplayLocator(_FakeLocator):
 class _PanelDatePage:
     """新版妙手日期面板的替身。
 
-    真实结构（2026-12-14 取证）：面板里四个输入框
-    ``开始日期 / 开始时间 / 结束日期 / 结束时间``，其中「开始时间 / 结束时间」
-    存的是**完整时间戳**（``2026-12-01 00:00:00``）。
+    真实结构（**2026-12-21 实测复核**）：面板里四个输入框
+    ``开始日期 / 开始时间 / 结束日期 / 结束时间``：
+
+    * 「开始日期 / 结束日期」存**纯日期**（``2026-12-01``）；
+    * 「开始时间 / 结束时间」存**纯时间**（``00:00:00`` / ``23:59:59``）——
+      写完整时间戳（``2026-12-01 00:00:00``）会被妙手解析失败 ⇒ 回读变成
+      **打开面板那一刻的当前时间**。
+
+    ⚠ 另一个坑：行内区间框的 ``placeholder`` 与面板内字段**同名**
+    （都是「开始时间 / 结束时间」）⇒ 定位必须限定在面板内部。
     """
 
     def __init__(self) -> None:
         self.start_date = _PanelFieldLocator()
         self.start_date.current_value = "2026-11-14"
         self.start_time = _PanelFieldLocator()
-        self.start_time.current_value = "2026-11-14 00:00:00"
+        self.start_time.current_value = "00:00:00"
         self.end_date = _PanelFieldLocator()
         self.end_date.current_value = "2026-12-14"
         self.end_time = _PanelFieldLocator()
-        self.end_time.current_value = "2026-12-14 23:59:59"
+        self.end_time.current_value = "23:59:59"
         self.confirm = _PanelConfirmLocator(self)
         self.trigger = _PanelTriggerLocator(self)
         self.inline_start = _FakeLocator()
         self.inline_end = _FakeLocator()
-        self.display_start = _InlineDisplayLocator(self.inline_start)
-        self.display_end = _InlineDisplayLocator(self.inline_end)
+        self.display_start = _InlineDisplayLocator(self.inline_start, self)
+        self.display_end = _InlineDisplayLocator(self.inline_end, self)
         self.panel_open = False
         self.locator_calls: list[str] = []
 
@@ -568,8 +614,8 @@ class _PanelDatePage:
                 "结束日期": self.end_date,
                 "结束时间": self.end_time,
             }[placeholder]
-        if selector == ".jx-picker-panel":
-            return _PanelNode(self)
+        if selector in (".jx-picker-panel", ".jx-picker-panel:visible"):
+            return _PanelNode(self, visible_only=selector.endswith(":visible"))
         if selector in (
             ".jx-date-editor--datetimerange input.jx-range-input",
             "input.jx-range-input",
@@ -590,6 +636,9 @@ async def test_miaoshou_date_picker_applies_custom_range_through_date_panel_fiel
     只写行内 ``input.jx-range-input`` 是不够的 —— 实测行内值会变，但面板
     内部模型只同步了开始日期、结束日期没同步；面板后续关闭（Escape/确定/
     失焦）会把结束日期回写成「今天」⇒ 导出的文件多带一整段时间的数据。
+
+    ⚠ 2026-12-21 实测更正：面板时间框存的是**纯时间**（``00:00:00``），
+    写完整时间戳会被妙手解析成当前时刻 ⇒ 断言改为纯时间。
     """
     component = MiaoshouDatePicker(_ctx())
     page = _PanelDatePage()
@@ -605,11 +654,11 @@ async def test_miaoshou_date_picker_applies_custom_range_through_date_panel_fiel
     )
 
     assert result.success is True
-    # 面板四个字段都被写了（时间框写的是完整时间戳）
+    # 面板四个字段都被写了（时间框写的是**纯时间**）
     assert page.start_date.filled_values == ["2026-12-01"]
     assert page.end_date.filled_values == ["2026-12-05"]
-    assert page.start_time.filled_values == ["2026-12-01 00:00:00"]
-    assert page.end_time.filled_values == ["2026-12-05 23:59:59"]
+    assert page.start_time.filled_values == ["00:00:00"]
+    assert page.end_time.filled_values == ["23:59:59"]
     # 「确定」被点了（= 提交面板模型）
     assert page.confirm.clicked == 1
     # 权威路径下**不**直接写行内区间框

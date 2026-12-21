@@ -592,13 +592,13 @@ class MiaoshouOrdersExportBase(ExportComponent):
             await self._ensure_order_and_item_dimension(page)
 
             if custom_range:
+                # ⚠ 2026-12-21：时间部分固定为全天（组件内部规整）——
+                # 业务只关心日期；且只改日期时妙手会沿用页面上一次的脏时间。
                 date_result = await self.date_picker_component.apply_custom_range(
                     page,
                     MiaoshouCustomDateRange(
                         start_date=str(custom_range["start_date"]),
                         end_date=str(custom_range["end_date"]),
-                        start_time=str(custom_range.get("start_time", "00:00:00")),
-                        end_time=str(custom_range.get("end_time", "23:59:59")),
                     ),
                 )
             else:

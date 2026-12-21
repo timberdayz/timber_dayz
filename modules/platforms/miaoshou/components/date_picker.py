@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from modules.components.base import ExecutionContext
 from modules.components.date_picker.base import (
@@ -15,13 +15,26 @@ from modules.platforms.miaoshou.components.click_utils import click_with_force_f
 from modules.platforms.miaoshou.components.orders_config import OrdersSelectors
 from modules.platforms.miaoshou.components.purchase_config import PurchaseSelectors
 
+#: 自定义区间的**时间部分**：固定为「当天 00:00:00 ~ 当天 23:59:59」。
+#:
+#: ⚠ 2026-12-21 用户决策：业务上**只关心日期**，不需要自定义时分秒。
+#:
+#: ⚠ 但时间框**仍然必须显式写入** —— 2026-12-21 真实页面实测：
+#:    只改日期、完全不碰时间框时，妙手会**沿用页面上一次的时间值**
+#:    （实测区间 ``08:15:00 ~ 19:45:00`` 被原样带进新区间），
+#:    **不会**自动回到 ``00:00:00 ~ 23:59:59``。
+#:
+#: ⇒ 不写时间框 ⇒ 把脏时间带进导出区间 ⇒ 采集区间与业务口径不一致。
+DEFAULT_START_TIME: Final[str] = "00:00:00"
+DEFAULT_END_TIME: Final[str] = "23:59:59"
+
 
 @dataclass(frozen=True)
 class MiaoshouCustomDateRange:
     start_date: str
     end_date: str
-    start_time: str = "00:00:00"
-    end_time: str = "23:59:59"
+    start_time: str = DEFAULT_START_TIME
+    end_time: str = DEFAULT_END_TIME
 
 
 class MiaoshouDatePicker(DatePickerComponent):
@@ -49,12 +62,31 @@ class MiaoshouDatePicker(DatePickerComponent):
         ⚠ 为什么要区分 False 与 None：真实页面上 ``div.jx-picker-panel``
         一直存在于 DOM，只是收起时不可见；而老页面 / 测试替身根本没有这个
         结构 ⇒ 判不出来时不能当成"点空了"，否则会把可用路径判死。
+
+        ⚠ 2026-12-21 修复：旧实现只看 ``.jx-picker-panel`` 的**第一个**
+        实例 —— 妙手页面上同时存在多个 picker panel 时，第一个可能永远收起
+        ⇒ 判定恒为 False ⇒ 触发器被反复点击（第二次点击正好把已开的面板
+        **关掉**）⇒ 表现为「日期控件操作后又重复打开 / 卡在日期控件上」。
+        ⇒ 现在改成**任一**面板可见即视为打开。
         """
         try:
             panels = page.locator(self.sel.date_panel_selector)
-            if await panels.count() == 0:
+            count = await panels.count()
+            if count == 0:
                 return None
-            return bool(await panels.first.is_visible())
+            judged = 0
+            for index in range(count):
+                try:
+                    if await panels.nth(index).is_visible():
+                        return True
+                    judged += 1
+                except Exception:
+                    continue
+            if judged == 0:
+                # 一个实例都判不出来 ⇒ 判不出「开没开」⇒ 按"不阻塞"处理，
+                # 不能误判成"点空了"（否则会把可用路径判死）。
+                return None
+            return False
         except Exception:
             return None
 
@@ -387,34 +419,77 @@ class MiaoshouDatePicker(DatePickerComponent):
         except Exception:
             return
 
-    async def _open_date_panel(self, page: Any) -> bool:
-        """点开日期面板并确认可见（不要求快捷按钮）。
+    async def _ensure_panel_open(self, page: Any) -> None:
+        """幂等地打开日期面板（**已经开着就不再点触发器**）。
 
-        与 ``_open`` 的区别：``_open`` 用于「点快捷按钮」的场景（要校验
-        快捷按钮可见）；这里只是要拿到面板里的四个输入框。
+        ⚠ 2026-12-21 修复：旧实现（``_open_date_panel``）在面板判定失败时
+        会**换第二个触发器再点一次** —— 而再点一次正好把已开的面板**关掉**
+        ⇒ 表现为「日期控件操作后又重复打开 / 卡在日期控件上」，且每次白等
+        15s + 15s。
 
-        ⚠ 2026-12-14 劣化网络实测：面板是**异步展开**的 ⇒ 点击后要轮询
-        等它真的打开，不能点完立刻判一次。
+        ⇒ 现在：同一个触发器最多点两次（点完没开才点第二次），两次都不开
+        才换下一个触发器；每次点完都用「任一面板可见」判定。
         """
+        if await self._date_panel_state(page) is True:
+            return
+
+        attempts: list[str] = []
         for name in self.sel.date_trigger_combobox_names:
-            # 面板已经开着就直接用（再点一次会把它关掉）。
-            if await self._date_panel_state(page) is True:
-                return True
             try:
                 trigger = page.get_by_role("combobox", name=name).first
-                await click_with_force_fallback(
-                    trigger, timeout=self.sel.date_trigger_click_timeout_ms
-                )
-            except Exception:
+            except Exception as exc:
+                attempts.append(f"combobox[{name}]: 定位失败 {exc!r}")
                 continue
-            if await self._wait_panel_open(page):
+            for round_no in range(1, 3):
+                try:
+                    await click_with_force_fallback(
+                        trigger, timeout=self.sel.date_trigger_click_timeout_ms
+                    )
+                except Exception as exc:
+                    attempts.append(f"combobox[{name}]#{round_no}: 点击失败 {exc!r}")
+                    break
+                if await self._wait_panel_open(page):
+                    return
+                attempts.append(f"combobox[{name}]#{round_no}: 点击后日期面板未打开")
+
+        raise RuntimeError(
+            "日期面板存在但打不开：无法保证区间与筛选条件一致，拒绝改用行内直写；"
+            f"明细：{'; '.join(attempts) or '（无）'}"
+        )
+
+    async def _wait_panel_closed(self, page: Any) -> bool:
+        """等日期面板**收起**（点「确定」提交后面板会关闭）。
+
+        ⚠ 2026-12-21：面板还开着时，面板里的输入框与行内 combobox 可能
+        同名 ⇒ ``_wait_custom_range_applied`` 有可能读到面板里的值而不是
+        行内的 ⇒ 误判「已生效」。先确认面板已收起再回读行内值。
+        """
+        deadline_ms = int(getattr(self.sel, "date_panel_open_timeout_ms", 15000))
+        interval_ms = int(getattr(self.sel, "date_panel_open_poll_interval_ms", 250))
+        waited_ms = 0
+        while True:
+            if await self._date_panel_state(page) is not True:
                 return True
-        return False
+            if waited_ms >= deadline_ms:
+                return False
+            await self._sleep(page, interval_ms)
+            waited_ms += interval_ms
 
     async def _panel_field(self, page: Any, placeholder: str) -> Any | None:
-        """取日期面板里的输入框（按 placeholder + 可见性定位）。"""
+        """取日期面板里的输入框（限定在**可见面板内部**）。
+
+        ⚠ 2026-12-21 修复：旧实现用全页 ``input[placeholder=...]`` 定位，
+        而妙手**行内**区间框的 placeholder 同样是「开始日期 / 结束日期」，
+        且行内 DOM 顺序在前 ⇒ ``.first`` 会取到行内输入框而不是面板里的
+        ⇒ 值写错对象（面板模型没变）+ 回读校验假通过 ⇒ 导出错误区间。
+
+        ⇒ 改为只在**可见面板内部**找，与 ``_click_panel_confirm`` 口径一致。
+        """
         try:
-            locator = page.locator(f'input[placeholder="{placeholder}"]:visible')
+            panel = page.locator(f"{self.sel.date_panel_selector}:visible").first
+            if await panel.count() == 0:
+                return None
+            locator = panel.locator(f'input[placeholder="{placeholder}"]')
             if await locator.count() == 0:
                 return None
             return locator.first
@@ -452,7 +527,9 @@ class MiaoshouDatePicker(DatePickerComponent):
         except Exception:
             return False
 
-    async def _fill_panel_field(self, page: Any, placeholder: str, value: str) -> bool:
+    async def _fill_panel_field(
+        self, page: Any, placeholder: str, value: str
+    ) -> tuple[bool, str]:
         """写日期面板里的输入框。
 
         每次都**重新定位**（面板每次输入都会重渲染 DOM，旧节点会失效）
@@ -467,28 +544,45 @@ class MiaoshouDatePicker(DatePickerComponent):
         12-01~今天，1758 行 vs 正常 509 行）。
 
         ⇒ 定位不到时**等一等再重查**，而不是立刻放弃。
+
+        ⚠ 2026-12-21 修复：**写完不按回车**。
+        妙手面板里输入框按 Enter = 确认并**收起面板** ⇒ 第一个字段写完面板
+        就关掉，后面三个字段全部定位不到 ⇒ 权威路径失败 ⇒ 报「面板模型是
+        旧值，继续会导出错误区间」（2026-12-21 生产实测复现）。
+
+        ⇒ 面板内四个字段全部写完、校验通过后，统一由「确定」提交。
         """
         attempts = max(1, int(getattr(self.sel, "date_panel_field_fill_attempts", 5)))
         retry_ms = int(getattr(self.sel, "date_panel_field_fill_retry_ms", 300))
+        last_reason = "面板输入框始终未挂载"
         for _ in range(attempts):
             locator = await self._panel_field(page, placeholder)
             if locator is None:
-                # 面板输入框还没挂载 ⇒ 等一下再重查
+                # 面板输入框还没挂载（或面板已被收起）⇒ 等一下再重查
                 await self._sleep(page, retry_ms)
                 continue
             try:
                 await locator.fill(value, timeout=self.sel.date_input_fill_timeout_ms)
-                await locator.press("Enter")
                 await self._sleep(page, 200)
-                return True
-            except Exception:
+                return True, ""
+            except Exception as exc:
+                last_reason = f"写入失败 {exc!r}"
                 await self._sleep(page, retry_ms)
-        return False
+        return False, f"{placeholder}: {last_reason}"
 
     async def _click_panel_confirm(self, page: Any) -> bool:
-        """点日期面板里的「确定」——把面板模型提交给筛选条件。"""
+        """点日期面板里的「确定」——把面板模型提交给筛选条件。
+
+        ⚠ 2026-12-21 修复：旧实现取 ``.jx-picker-panel`` 的 **first** ⇒
+        页面上有多个 picker panel 时，可能点到**别的**（收起的）那个面板上
+        ⇒ 目标面板的模型根本没被提交，而代码却以为提交成功。
+
+        ⇒ 与 ``_panel_field`` 口径统一：**只认可见面板**。
+        """
         try:
-            panel = page.locator(self.sel.date_panel_selector).first
+            panel = page.locator(f"{self.sel.date_panel_selector}:visible").first
+            if await panel.count() == 0:
+                return False
             confirm = panel.get_by_role("button", name="确定").first
             await click_with_force_fallback(
                 confirm, timeout=self.sel.date_trigger_click_timeout_ms
@@ -499,10 +593,11 @@ class MiaoshouDatePicker(DatePickerComponent):
 
     @staticmethod
     def _panel_field_matches(actual: str, date_str: str, time_str: str) -> bool:
-        """面板字段值是否等于目标区间。
+        """面板字段值是否同时命中目标日期与目标时间。
 
-        ⚠ 面板里的「开始时间 / 结束时间」存的是**完整时间戳**
-        （``2026-12-01 00:00:00``）⇒ 只按"包含日期 + 包含时间"判定。
+        ⚠ 2026-12-21 真实页面取证：面板里的「开始时间 / 结束时间」框存的是
+        **纯时间**（``00:00:00``）⇒ 时间比较请用 ``_time_matches``；本方法
+        仅用于「日期 + 时间同框」的历史形态（保留以兼容老页面）。
         """
         normalized = " ".join((actual or "").split())
         if not normalized:
@@ -536,51 +631,101 @@ class MiaoshouDatePicker(DatePickerComponent):
 
         ⇒ 面板结构**存在**时，权威路径失败 ⇒ **明确失败**，不退到行内兜底；
         面板结构**不存在**（老页面）⇒ 才允许行内兜底（没有"模型回写"风险）。
+
+        ⚠ 2026-12-21 修复：整体重试一轮。
+        写面板字段的过程中面板可能被意外收起（动画、焦点丢失、外部点击）⇒
+        一轮失败后**重新打开面板、整体重写一次**，避免一次抖动就让整条
+        采集链断掉。
+
+        ⚠ 但「重试」≠「兜底」：两轮都失败仍然**明确报错**，既不退到行内
+        直写、也**绝不**点「确定」提交旧模型 —— 那会把结束日期回写成
+        「今天」，导出多带一整段数据。
         """
         if not await self._panel_structure_exists(page):
             # 页面上没有日期面板结构 ⇒ 不存在「面板模型回写筛选条件」的风险
             # ⇒ 允许退到行内直写兜底。
             return False
 
-        if not await self._open_date_panel(page):
-            raise RuntimeError(
-                "日期面板存在但打不开：无法保证区间与筛选条件一致，拒绝改用行内直写"
-            )
+        last_reason = ""
+        for _ in range(2):
+            await self._ensure_panel_open(page)
+            ok, last_reason = await self._fill_panel_fields(page, date_range)
+            if ok:
+                # 「确定」= 提交面板模型（面板随即关闭，行内区间同步为新值）。
+                if not await self._click_panel_confirm(page):
+                    raise RuntimeError("日期面板「确定」点击失败：区间未提交到筛选条件")
+                return True
+            # 失败后等一下再重试：若是「面板被收起」，下一轮 _ensure_panel_open
+            # 会重新把它打开。
+            await self._sleep(page, 300)
 
-        if not await self._fill_panel_fields(page, date_range):
-            # ⚠ 这里**绝不能**点「确定」—— 那是把面板里的旧值（结束日期=
-            #    「今天」）提交给筛选条件 ⇒ 导出区间会多带一整段。
-            raise RuntimeError(
-                "日期面板字段写入失败：面板模型仍是旧值，继续会导出错误区间"
-            )
+        raise RuntimeError(
+            f"日期面板字段写入失败（已重试 2 轮）：{last_reason}；"
+            "面板模型仍是旧值，继续会导出错误区间"
+        )
 
-        # 「确定」= 提交面板模型（面板随即关闭，行内区间同步为新值）。
-        if not await self._click_panel_confirm(page):
-            raise RuntimeError("日期面板「确定」点击失败：区间未提交到筛选条件")
-        return True
+    @staticmethod
+    def _date_matches(actual: str, expected: str) -> bool:
+        """日期字段是否等于目标日期（归一化后比较）。
+
+        ⚠ 2026-12-21 修复：旧实现用 ``actual == expected_date`` **严格相等**
+        ⇒ 面板日期框只要不是 ``2026-12-01`` 这种精确格式（``2026/12/01``、
+        带时间后缀、多余空格……）就永远判不匹配 ⇒ 误报「面板模型是旧值」。
+
+        ⇒ 归一化（去空白 + 斜杠转横杠）后做**包含**比较。
+        """
+        normalized = "".join((actual or "").split()).replace("/", "-")
+        if not normalized or not expected:
+            return False
+        return expected in normalized
+
+    @staticmethod
+    def _time_matches(actual: str, expected: str) -> bool:
+        """时间字段是否等于目标时间（``HH:mm:ss`` 或 ``HH:mm``）。
+
+        ⚠ 2026-12-21 真实页面取证：面板里的「开始时间 / 结束时间」框存的是
+        **纯时间**（``00:00:00`` / ``23:59:59``）⇒ 写入时也必须给纯时间。
+        写完整时间戳（``2026-12-01 00:00:00``）会被妙手解析失败 ⇒ 回读变成
+        **打开面板那一刻的当前时间**（实测 ``20:06:12``）⇒ 区间整体偏移。
+        """
+        normalized = " ".join((actual or "").split())
+        if not normalized or not expected:
+            return False
+        expected_norm = expected.strip()
+        variants = {expected_norm, expected_norm[:5]}
+        return any(part and part in normalized for part in variants)
 
     async def _fill_panel_fields(
         self, page: Any, date_range: MiaoshouCustomDateRange
-    ) -> bool:
+    ) -> tuple[bool, str]:
         """写面板的四个输入框并回读校验。
 
         ⚠ 回读也带重试：慢网下 Vue 的响应式更新比 fill 慢 ⇒ 刚写完立刻回读
         可能拿到旧值 ⇒ 误判失败。
+
+        ⚠ 2026-12-21 真实页面取证（写入格式）：
+        * 面板的「开始日期 / 结束日期」框存**纯日期**（``2026-12-01``）；
+        * 面板的「开始时间 / 结束时间」框存**纯时间**（``00:00:00``），
+          **不是**完整时间戳 ⇒ 写完整时间戳会被解析成当前时刻。
+
+        ⚠ 2026-12-21：返回 ``(是否成功, 失败原因)`` —— 失败原因会带进
+        上层异常信息，排查时能直接看到是哪个字段、读到什么值。
         """
         values = {
             "start_date": date_range.start_date,
             "end_date": date_range.end_date,
-            "start_time": f"{date_range.start_date} {date_range.start_time}",
-            "end_time": f"{date_range.end_date} {date_range.end_time}",
+            "start_time": date_range.start_time,
+            "end_time": date_range.end_time,
         }
         placeholders = dict(self.sel.date_panel_field_names)
         # 先写两个日期，再写两个时间戳（面板的「时间」框存的是完整时间戳）。
         for key in ("start_date", "end_date", "start_time", "end_time"):
             placeholder = placeholders.get(key)
             if placeholder is None:
-                return False
-            if not await self._fill_panel_field(page, placeholder, values[key]):
-                return False
+                return False, f"缺少面板字段配置：{key}"
+            ok, reason = await self._fill_panel_field(page, placeholder, values[key])
+            if not ok:
+                return False, reason
 
         # 回读校验面板模型（避免"写进去了但被面板重置"）。
         verify_attempts = max(
@@ -594,22 +739,28 @@ class MiaoshouDatePicker(DatePickerComponent):
         ):
             placeholder = placeholders.get(key)
             matched = False
+            actual = ""
             for _ in range(verify_attempts):
+                if await self._date_panel_state(page) is not True:
+                    # 面板已被收起 ⇒ 后面三个字段不可能再写进去 ⇒ 立刻失败，
+                    # 交由上层重新打开面板重写（诊断信息也更明确）。
+                    return False, f"{placeholder} 回读失败：日期面板已被收起"
                 actual = await self._read_panel_field(page, placeholder or "")
                 if key.endswith("_date"):
-                    matched = actual == expected_date
+                    matched = self._date_matches(actual, expected_date)
                 else:
-                    matched = self._panel_field_matches(
-                        actual, expected_date, expected_time
-                    )
+                    matched = self._time_matches(actual, expected_time)
                 if matched:
                     break
                 await self._sleep(
                     page, int(getattr(self.sel, "date_panel_field_fill_retry_ms", 300))
                 )
             if not matched:
-                return False
-        return True
+                return False, (
+                    f"{placeholder} 回读不匹配：期望 {expected_date} "
+                    f"{expected_time}，实际 {actual!r}"
+                )
+        return True, ""
 
     async def apply_custom_range(
         self, page: Any, date_range: MiaoshouCustomDateRange
@@ -634,8 +785,22 @@ class MiaoshouDatePicker(DatePickerComponent):
         ⚠ 新版妙手页面上**有**面板结构 ⇒ 权威路径失败会**直接报错**，
         不会退到行内兜底 —— 因为行内值和面板模型一旦脱节，导出的区间就是错的
         （见 ``_apply_range_via_panel`` 的实测说明）。
+
+        ⚠ 2026-12-21：**时间部分固定为全天**（``00:00:00 ~ 23:59:59``）。
+        业务只关心日期，调用方传入的时分秒一律被规整为默认值 —— 但时间框
+        **仍然显式写入**（只改日期时妙手会沿用页面上一次的脏时间，实测
+        ``08:15:00`` 被原样带进新区间）。
         """
+        date_range = MiaoshouCustomDateRange(
+            start_date=date_range.start_date,
+            end_date=date_range.end_date,
+            start_time=DEFAULT_START_TIME,
+            end_time=DEFAULT_END_TIME,
+        )
         if await self._apply_range_via_panel(page, date_range):
+            # 先确认面板已收起，再回读行内区间值 —— 否则可能读到面板里的
+            # 输入框（同名）⇒ 误判「已生效」。
+            await self._wait_panel_closed(page)
             await self._wait_custom_range_applied(page, date_range)
             return DatePickResult(
                 success=True, message="ok", option=DateOption.YESTERDAY
