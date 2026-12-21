@@ -39,45 +39,31 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.49.1（2026-12-19）
+## 最新发布：v7.50.0（2026-12-21）
 
-- **积压模块退役的监控尾巴：清掉僵尸登记行（3 条假警报）**
-  - **现象（v7.49.0 上线后实测发现）**：旧积压三视图已下线，但监控表里还留着登记行 ——
-    `ops.data_freshness_log` 3 行、`ops.data_lineage_registry` 7 条血缘边。
-    `/api/data-pipeline/freshness` 会实时核对对象存在性 ⇒ 数据监控页出现 **3 条假警报**
-    （视图是我们主动下线的，不是异常）；血缘页出现指向不存在对象的边。
-  - **根因**：模块退役只做了「删视图」，没做「清监控登记」。
-    沿用 `20261104`（滞销清理排名模块下线）的口径：**模块退役必须连监控行一起清**。
-  - **改动**：新增迁移 `current_schema_20261248_cleanup_backlog_monitoring_rows`
-    （清 freshness 3 行 + lineage 7 行；其它目标一行不动；清理清单与 `20261247` 的
-    下线清单由守护锁成同一份）；新增守护
-    `backend/tests/test_inventory_backlog_monitoring_cleanup.py`（5 例，含真库行为）。
-    downgrade 不可逆（监控行是运行期记账，恢复即制造编造的监控状态）。
-  - **本地真库实跑**：`alembic upgrade head` ⇒ 3 个旧视图消失、freshness 僵尸行 3→0、
-    lineage 僵尸边 7→0。
-  - **生产已发版并验收（2026-12-19 实测）**：run 50463590702 全绿；7 容器全 healthy、镜像全 v7.49.1、
-    `/api/healthz/ready` = ready / dashboard=ready；`deploy-logs` 只有**一个**新批次 20261219_161939；
-    迁移链头 = current_schema_20261248_...；**僵尸行已清零**（freshness 3→0、lineage 7→0）；
-    积压数据未变（511 行 / 506 SKU / ¥231,832.19）；nginx 0 笔 5xx。
-  - **上一版 v7.49.0**（库存积压与滞销风险模块重建）已上线并验收，证据见 archive。
-- **v7.49.0 主改动（2026-12-19 上线并验收通过）**
-  - 流水线 run 50460434202 全绿；7 容器全 healthy，镜像全 v7.49.0，
-    内外网 `/api/healthz/ready` = ready / v7.49.0 / database=connected / dashboard=ready；
-    `deploy-logs` 只有**一个**新批次 20261219_154431；视图重建成功 33 个 / 失败 0 个。
-  - 旧三视图 `to_regclass` 全为 None；新视图定义带 `platform_as_of`、不带
-    `snapshot_date` / `days_since_restock`。
-  - 运行时直调（容器内只读，未写任何数据）：511 行 / 506 SKU / 总货值 ¥231,832.19；
-    五档 active ¥225,014.19（97.06%，500 SKU）/ light ¥6,818.00（2.94%，6 SKU）/ 其余 0；
-    **五档货值之和 = 总货值 ✓、五档 SKU 数之和 = 总 SKU 数 ✓**。
-  - nginx 全量访问日志 0 笔 5xx。
-  - **生产实测的重要发现**：库存快照是**月度**采集（11-01 快照于 11-14 入库），
-    旧口径用数据库当天当基准日会把停更的 35 天**凭空算成库龄**
-    （≥60 天 SKU：旧口径 274 个 / ¥135,484.39 ⇒ 新口径 6 个 / ¥6,818.00）——
-    旧卡片里「大量积压」的大部分是**口径产物**，不是业务恶化。
+- **妙手订单日期控件真源 + 采集配置默认月粒度**（完整证据见 `CHANGELOG.md` 的 `[v7.50.0]` 节）
+  - **现象**：采集机跑妙手订单采集卡在日期控件，报「面板模型是旧值，继续会导出错误区间」；开发环境同页面正常。
+  - **真根因（2026-12-21 真实页面取证，推翻最初三个假设）**：① 妙手**行内**区间框 placeholder 与面板内字段**同名**（「开始时间/结束时间」）⇒ 旧实现全页定位 `.first` 命中**行内**框，面板模型从未同步；② 面板内时间框只存**纯时间**，写完整时间戳会被解析成**打开面板那一刻的当前时刻**（实测 `20:06:12`）；③ 按回车**不会**关面板。
+  - **修复**：面板字段定位限定在**可见面板内部**（「确定」同口径）；时间框写纯时间；面板可见性判定改「任一可见即算打开」；开面板幂等；权威路径整体重试一轮并带现场信息，**绝不**退到行内直写、**绝不**提交旧模型；时间固定全天（只改日期时妙手会沿用页面旧时间 `08:15:00`）。
+  - **验收**：旧组件原样复现原报错；新组件 `success=True`，行内 `2026-12-02 00:00:00 ~ 2026-12-04 23:59:59`，搜索参数与目标区间一致；新增 `tests/unit/test_miaoshou_date_picker_component.py`（10 例），`backend/tests -k miaoshou` 232 passed。
+  - **采集配置页**：默认粒度「日」改「月」+ URL/localStorage 持久化（**只改视图默认值**，数据缺省仍 daily 兜底）；粒度定义收进 `frontend/src/constants/collection.js` 单点；删掉前端硬编码的调度描述副本（后端 description 是唯一真源，旧副本会**说谎**）；顶部区精简；新增 `collectionGranularitySsot.test.mjs` 守护前后端映射一致；前端 280 passed。
+  - **生产已发版并验收（2026-12-21 实测）**：run `50744274373` 全绿；7 容器全 healthy、镜像全 v7.50.0、容器内 `VERSION` = v7.50.0；内外网 `/api/healthz/ready` = ready / v7.50.0 / database=connected / dashboard=ready；`deploy-logs` 只有**一个**新批次 `20261221_144542`；迁移链头仍 `current_schema_20261248_...`（本批无新迁移）；nginx **5xx = 0**；线上前端 chunk 含本批新代码。
+  - **⚠ 采集配置页在生产上本就没有数据**（存量架构事实，非本批引入）—— 见下节。
+  - **上一版 v7.49.1** 已上线并验收，证据见 archive。
 
 ## 已知未落地项
 
 （2026-11-11 复核新增，**必须留档** —— `CHANGELOG.md` 有两处引用本章节）
+
+### 采集配置管理页在生产上没有数据（2026-12-21 实测发现；**存量架构事实，非 v7.50.0 引入**）
+
+`backend/app/runtime.py:register_mode_routes` 在 `runtime_mode == "production"` 时**只注册
+production 路由、根本不注册 collection 域** ⇒ 生产上 `/api/collection/*` 全部 404（实测
+`config-coverage` / `config-templates` / `schedule/granularity/*`）⇒ 该页在生产上只能显示 0
+与空态。**这才是「采集配置管理基本没在用」的根因**（不是 UI 问题）——采集配置的真实使用
+场景是**采集机（collector 模式）与开发环境**，v7.50.0 的前端优化在那两个环境生效。生产要
+能管采集配置 = 重新挂载 collection 域的**只读**配置接口，属架构议题，按 PRE_LAUNCH_RULES
+单独排期。
 
 ### 模块退役没清监控登记行（B 成本 / 语义别名等，2026-12-19 实测发现）
 
