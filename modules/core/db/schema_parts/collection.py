@@ -271,6 +271,15 @@ class CollectionConfigRun(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     error_message = Column(Text, nullable=True)
+    #: 2026-12-28：本次运行里**被跳过、根本没执行**的数据域 + 原因。
+    #:
+    #: ⚠ 为什么要有这一列：能力闸（店铺没开该域）/ 组件闸（没有可用的采集
+    #:   组件）过去只会打一行日志就**静默**把域剔掉 ⇒ 运营在界面上看到的是
+    #:   「勾了库存，任务也成功了，但库存没跑」且**没有任何提示**。
+    #: ⇒ 把「没跑 + 为什么」落到运行记录里，界面直接回显。
+    #:
+    #: 结构：``[{"domain": "inventory", "reason": "..."}, ...]``。
+    skipped_targets = Column(JSON_COMPAT, nullable=True)
     created_at = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -27,6 +27,7 @@ from backend.services.component_runtime_resolver import (
 )
 from modules.core.db import (
     CollectionConfig,
+    CollectionConfigRun,
     CollectionTask,
     ShopAccount,
     ShopAccountCapability,
@@ -41,6 +42,11 @@ from backend.services.inventory.inventory_collection_window_service import (
 logger = get_logger(__name__)
 
 ACTIVE_COLLECTION_TASK_STATUSES = list(ACTIVE_STATUSES)
+
+#: 2026-12-28：域被跳过时的**业务口径**原因（界面直接回显给人看）。
+SKIP_REASON_CAPABILITY = "店铺未开启该数据域能力"
+SKIP_REASON_NO_COMPONENT = "该平台没有可用的采集组件"
+SKIP_REASON_PREFLIGHT_BLOCKED = "运行组件预检未通过"
 
 
 async def _resolve_runnable_scope_runtime(
@@ -242,6 +248,8 @@ async def create_tasks_for_config(
         normalized_date_range[INCREMENTAL_RANGE_END_KEY] = str(incremental_range["end"])
 
     created_tasks: List[CollectionTask] = []
+    #: 2026-12-28：本次运行里**没跑**的数据域 + 原因（最后落到运行记录）
+    all_skipped: List[Dict[str, str]] = []
     for scope in scope_rows:
         shop = shops.get(scope.shop_account_id)
         if shop is None:
@@ -274,11 +282,21 @@ async def create_tasks_for_config(
             capability_map.get(shop.id),
             shop_type=shop.shop_type,
         )
+        scope_domains = list(scope.data_domains or [])
         filtered_domains = [
-            domain
-            for domain in list(scope.data_domains or [])
-            if capabilities.get(domain, False)
+            domain for domain in scope_domains if capabilities.get(domain, False)
         ]
+        # 2026-12-28：**能力闸**被剔掉的域要**记下来**（过去只有一行
+        # logger.info ⇒ 界面上「勾了没跑」完全不可见）。
+        for domain in scope_domains:
+            if not capabilities.get(domain, False):
+                all_skipped.append(
+                    {
+                        "domain": domain,
+                        "reason": SKIP_REASON_CAPABILITY,
+                        "shop_account_id": scope.shop_account_id,
+                    }
+                )
         if not filtered_domains:
             logger.info(
                 "Skip config %s scope %s because no supported domains remain",
@@ -316,6 +334,15 @@ async def create_tasks_for_config(
                     scope.shop_account_id,
                     exc,
                 )
+                # 预检失败 ⇒ 这个店铺的域一个都没跑 ⇒ 记下来（界面要看得见）
+                for domain in scope_domains:
+                    all_skipped.append(
+                        {
+                            "domain": domain,
+                            "reason": f"{SKIP_REASON_PREFLIGHT_BLOCKED}：{exc}",
+                            "shop_account_id": scope.shop_account_id,
+                        }
+                    )
                 continue
             if skipped_targets:
                 logger.warning(
@@ -324,6 +351,19 @@ async def create_tasks_for_config(
                     scope.shop_account_id,
                     skipped_targets,
                 )
+                # 2026-12-28：**组件闸**剪掉的域也要记下来（界面要看得见
+                # 「这个域没跑、因为这个平台没有对应的采集组件」）。
+                for item in skipped_targets:
+                    all_skipped.append(
+                        {
+                            "domain": str(item.get("domain") or "").strip(),
+                            "reason": (
+                                f"{SKIP_REASON_NO_COMPONENT}："
+                                f"{str(item.get('error') or '').strip()}"
+                            ),
+                            "shop_account_id": scope.shop_account_id,
+                        }
+                    )
             if not filtered_domains:
                 logger.warning(
                     "Config %s scope %s has no runtime-eligible domains after preflight",
@@ -358,7 +398,58 @@ async def create_tasks_for_config(
         db.add(task)
         created_tasks.append(task)
 
+    await _persist_skipped_targets(db, config_run_id=config_run_id, skipped=all_skipped)
+
     await db.commit()
     for task in created_tasks:
         await db.refresh(task)
     return created_tasks
+
+
+async def _persist_skipped_targets(
+    db: AsyncSession,
+    *,
+    config_run_id: Optional[int],
+    skipped: List[Dict[str, str]],
+) -> None:
+    """把「没跑的数据域 + 原因」写进运行记录（2026-12-28）。
+
+    ⚠ 过去这些信息只有一行日志 ⇒ 界面上「勾了库存但没跑」完全不可见。
+    ⇒ 落到 ``core.collection_config_runs.skipped_targets``，随接口回显。
+
+    同一个域可能被多个店铺各剔一次 ⇒ 按 (域, 原因) 去重，保留店铺清单。
+    """
+    if not config_run_id or not skipped:
+        return
+
+    merged: Dict[str, Dict[str, str]] = {}
+    for item in skipped:
+        domain = str(item.get("domain") or "").strip()
+        reason = str(item.get("reason") or "").strip()
+        if not domain:
+            continue
+        key = f"{domain}|{reason}"
+        entry = merged.setdefault(
+            key,
+            {"domain": domain, "reason": reason, "shop_account_ids": ""},
+        )
+        shop_id = str(item.get("shop_account_id") or "").strip()
+        if shop_id:
+            current = [x for x in entry["shop_account_ids"].split(",") if x]
+            if shop_id not in current:
+                current.append(shop_id)
+            entry["shop_account_ids"] = ",".join(current)
+
+    if not merged:
+        return
+
+    run = await db.get(CollectionConfigRun, config_run_id)
+    if run is None:
+        return
+    run.skipped_targets = list(merged.values())
+    logger.info(
+        "Config run %s skipped %d data domain target(s): %s",
+        config_run_id,
+        len(run.skipped_targets),
+        run.skipped_targets,
+    )

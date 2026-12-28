@@ -442,6 +442,9 @@ class CollectionConfigRunResponse(BaseModel):
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     error_message: Optional[str] = None
+    #: 2026-12-28：本次运行里**没跑**的数据域 + 原因（能力闸 / 组件闸）。
+    #: 结构：``[{"domain": str, "reason": str, "shop_account_ids": str}, ...]``。
+    skipped_targets: Optional[List[Dict[str, Any]]] = None
     task_count: int = 0
     active_task_count: int = 0
     terminal_task_count: int = 0

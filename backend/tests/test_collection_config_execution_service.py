@@ -5,7 +5,11 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from types import SimpleNamespace
 
-from backend.services.collection_config_execution import create_tasks_for_config
+from backend.services.collection_config_execution import (
+    SKIP_REASON_CAPABILITY,
+    SKIP_REASON_NO_COMPONENT,
+    create_tasks_for_config,
+)
 from backend.services.component_runtime_resolver import NoStableComponentVersionError
 from modules.core.db import (
     CollectionConfig,
@@ -573,6 +577,53 @@ async def test_create_tasks_for_config_prunes_unsupported_subtypes_without_skipp
     assert task.data_domains == ["products", "analytics", "services"]
     assert task.sub_domains == {"services": ["agent"]}
     assert task.total_domains == 3
+
+    # 2026-12-28：被剪掉的子类型要**落到运行记录**上（界面要看得见
+    # 「这个域没跑、因为没有对应的采集组件」）。
+    run = (
+        await config_execution_session.execute(
+            select(CollectionConfigRun).where(CollectionConfigRun.id == config_run_id)
+        )
+    ).scalar_one()
+    skipped = {item["domain"]: item for item in (run.skipped_targets or [])}
+    assert "services:ai_assistant" in skipped
+    assert SKIP_REASON_NO_COMPONENT in skipped["services:ai_assistant"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_create_tasks_for_config_records_capability_skipped_domains_on_run(
+    config_execution_session,
+):
+    """2026-12-28：**能力闸**剔掉的域要落到运行记录上。
+
+    过去只有一行 ``logger.info`` ⇒ 界面「勾了没跑」完全不可见
+    （生产现象：勾了库存，任务成功，库存没跑，界面零提示）。
+    """
+    config_id = await _seed_config(config_execution_session)
+    config_run_id = await _seed_config_run(
+        config_execution_session, config_id=config_id
+    )
+
+    tasks = await create_tasks_for_config(
+        config_execution_session,
+        config_id=config_id,
+        config_run_id=config_run_id,
+        trigger_type="scheduled",
+        resolve_runtime=False,
+    )
+
+    # 任务照常建（只是 shop-my-1 少了 services 域）
+    assert len(tasks) == 2
+
+    run = (
+        await config_execution_session.execute(
+            select(CollectionConfigRun).where(CollectionConfigRun.id == config_run_id)
+        )
+    ).scalar_one()
+    skipped = {item["domain"]: item for item in (run.skipped_targets or [])}
+    assert "services" in skipped
+    assert skipped["services"]["reason"] == SKIP_REASON_CAPABILITY
+    assert "shop-my-1" in skipped["services"]["shop_account_ids"]
 
 
 @pytest.mark.asyncio

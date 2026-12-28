@@ -19,6 +19,65 @@ export const DEFAULT_DOMAIN_OPTIONS = [
   { label: '采购', value: 'purchase' }
 ]
 
+// ---------------------------------------------------------------------------
+// 数据域 × 平台 支持矩阵（2026-12-28）
+//
+// ⚠ 背景：过去页面对**所有平台**都列出全部 7 个数据域 ⇒ 在 shopee / tiktok
+//    配置上勾「库存」「采购」「财务」，采集侧**根本没有对应组件**
+//    （``modules/platforms/{platform}/components/{domain}_export.py`` 不存在）
+//    ⇒ 域被运行时**静默剪掉**，界面一个字都不提示 ⇒ 运营只看到「勾了没跑」。
+//
+// ⚠ 真源（后端代码级事实）：
+//    * 采集组件按 ``{platform}/{domain}_export`` 解析
+//      （``backend/services/component_name_utils.py:build_component_name``），
+//      组件文件落在 ``modules/platforms/{platform}/components/``
+//      ⇒ **文件存在 = 该平台支持该数据域**；
+//    * 订单域另有来源约定：shopee / tiktok 的订单数据由 **miaoshou** 采集器
+//      提供（``backend/services/collection_contracts.py`` 的
+//      ``ORDER_SOURCE_PROVIDER_BY_PLATFORM``）⇒ shopee / tiktok 配置**不该**
+//      声明 orders（审计会判「重复采集」）。
+//
+// ⚠ 本表是**前端视图**，必须与上面那份真源一致 ⇒ 由
+//    ``frontend/tests/collectionDataDomainSupportSsot.test.mjs`` 守护。
+// ---------------------------------------------------------------------------
+export const PLATFORM_SUPPORTED_DATA_DOMAINS = {
+  miaoshou: ['orders', 'inventory', 'purchase'],
+  shopee: ['products', 'analytics', 'services'],
+  tiktok: ['products', 'analytics', 'services']
+}
+
+/** 某个平台支持的采集数据域（未知平台 ⇒ 空数组）。 */
+export const getPlatformSupportedDomains = (platform) => {
+  const key = String(platform || '').trim().toLowerCase()
+  const supported = PLATFORM_SUPPORTED_DATA_DOMAINS[key]
+  return supported ? [...supported] : []
+}
+
+/** 某个数据域在某个平台能不能采。 */
+export const isDomainSupportedByPlatform = (platform, domain) => {
+  const target = String(domain || '').trim().toLowerCase()
+  return getPlatformSupportedDomains(platform).includes(target)
+}
+
+/** 这个数据域由哪些平台采集（用于提示文案）。 */
+export const getDomainSupportedPlatforms = (domain) => {
+  const target = String(domain || '').trim().toLowerCase()
+  return Object.keys(PLATFORM_SUPPORTED_DATA_DOMAINS).filter((platform) =>
+    PLATFORM_SUPPORTED_DATA_DOMAINS[platform].includes(target)
+  )
+}
+
+/** 平台不支持某个数据域时的**人话提示**（界面上直接显示）。 */
+export const getDomainUnsupportedReason = (platform, domain) => {
+  const option = DEFAULT_DOMAIN_OPTIONS.find((item) => item.value === domain)
+  const label = option ? option.label : domain
+  const providers = getDomainSupportedPlatforms(domain)
+  if (!providers.length) {
+    return `「${label}」目前没有采集组件，勾了也不会跑`
+  }
+  return `「${label}」只能由 ${providers.join(' / ')} 采集器采集`
+}
+
 export const getSubtypeOptions = (domain) => DOMAIN_SUBTYPE_OPTIONS[domain] || []
 
 export const buildAutoSelectedSubDomains = (dataDomains = []) => {

@@ -189,6 +189,14 @@
             <span>创建于 {{ formatDateTime(run.created_at) }}</span>
           </div>
           <div v-if="run.status_reason || run.error_message" class="queue-item-error">{{ run.status_reason || run.error_message }}</div>
+          <div v-if="(run.skipped_targets || []).length" class="queue-item-skipped">
+            <span class="queue-item-skipped-title">未执行的数据域：</span>
+            <span
+              v-for="item in run.skipped_targets"
+              :key="`${item.domain}-${item.reason}`"
+              class="queue-item-skipped-item"
+            >{{ getDomainLabel(item.domain) }} —— {{ item.reason }}</span>
+          </div>
         </div>
         </div>
       </template>
@@ -388,9 +396,17 @@
                     v-for="option in availableDomainOptions(currentConfigSummary?.platform)"
                     :key="`${row.scope.shop_account_id}-inline-${option.value}`"
                     :label="option.value"
-                    :disabled="!isScopeDomainAvailable(row.scope, option.value)"
+                    :disabled="isScopeDomainLocked(row.scope, option.value)"
                   >
-                    {{ option.label }}
+                    <el-tooltip
+                      :content="getScopeDomainDisabledReason(row.scope, option.value)"
+                      placement="top"
+                      :disabled="!getScopeDomainDisabledReason(row.scope, option.value)"
+                    >
+                      <span :class="{ 'domain-option-unsupported': isScopeDomainPlatformUnsupported(row.scope, option.value) }">
+                        {{ option.label }}
+                      </span>
+                    </el-tooltip>
                   </el-checkbox>
                 </el-checkbox-group>
               </template>
@@ -641,6 +657,8 @@ import {
   getDefaultDynamicDateRangeType,
   getUiDateRangeTypeFromTimeSelection,
   getAvailableDomainOptions,
+  getDomainUnsupportedReason,
+  isDomainSupportedByPlatform,
   getSelectedSubtypeDomains,
   getSubtypeOptions,
   getGranularityBulkCustomLabel,
@@ -955,6 +973,34 @@ const currentGranularityDateOptions = computed(() =>
   getGranularityDateOptions(activeGranularity.value)
 )
 
+// ---------------------------------------------------------------------------
+// 2026-12-28：勾了没保存 ⇒「执行」跑的是**已保存**那份 ⇒ 库存没跑却看不出来。
+//
+// ⚠ 实测：页面上勾了「库存」但没点「保存当前配置」，点「执行」后端按**已保存**
+//    的配置建任务（``create_tasks_for_config`` 读的是
+//    ``config.shop_scopes[].data_domains``）⇒ 库存域压根不在任务里，
+//    而界面**没有任何提示** ⇒ 运营只看到「勾了没跑」。
+// ---------------------------------------------------------------------------
+const hasUnsavedScopeChanges = computed(() => {
+  if (!currentConfigSummary.value) return false
+  if (editableCurrentConfigId.value !== currentConfigSummary.value.id) return false
+  const saved = currentConfigSummary.value.shop_scopes || []
+  const editable = editableShopScopes.value || []
+  if (saved.length !== editable.length) return true
+  const savedMap = new Map(saved.map((scope) => [scope.shop_account_id, scope]))
+  for (const scope of editable) {
+    const original = savedMap.get(scope.shop_account_id)
+    if (!original) return true
+    if (
+      JSON.stringify(normalizedScopeSnapshot(scope)) !==
+      JSON.stringify(normalizedScopeSnapshot(original))
+    ) {
+      return true
+    }
+  }
+  return false
+})
+
 watch(mainAccountCards, (value) => {
   if (!value.length) {
     selectedMainAccountKey.value = ''
@@ -1198,6 +1244,47 @@ function isScopeDomainAvailable(scope, domain) {
   return Boolean(account?.capabilities?.[domain])
 }
 
+// ---------------------------------------------------------------------------
+// 2026-12-28：平台 × 数据域 支持判定
+//
+// ⚠ 背景：过去页面对**所有平台**都列出全部数据域 ⇒ 在没有对应采集组件的
+//    平台上勾了「库存」，采集侧把域**静默剪掉** ⇒ 运营只看到「勾了没跑」。
+//
+// ⚠ 现在：平台不支持的域**标出来 + 说明原因**；已经勾上的仍可取消
+//    （不能让历史配置里的域变成"看不见也改不掉"）。
+// ---------------------------------------------------------------------------
+function isScopeDomainPlatformSupported(scope, domain) {
+  const platform = String(currentConfigSummary?.platform || '').trim().toLowerCase()
+  if (!platform) return true
+  return isDomainSupportedByPlatform(platform, domain)
+}
+
+function isScopeDomainPlatformUnsupported(scope, domain) {
+  return !isScopeDomainPlatformSupported(scope, domain)
+}
+
+function getScopeDomainDisabledReason(scope, domain) {
+  if (!isScopeDomainPlatformSupported(scope, domain)) {
+    return getDomainUnsupportedReason(currentConfigSummary?.platform || '', domain)
+  }
+  if (!isScopeDomainAvailable(scope, domain)) {
+    const account = getAccountById(scope.shop_account_id)
+    const label = getDomainLabel(domain)
+    return `店铺「${account?.store_name || scope.shop_account_id}」未开启「${label}」采集能力`
+  }
+  return ''
+}
+
+function isScopeDomainLocked(scope, domain) {
+  // 店铺能力未开启 ⇒ 不能勾（既有行为）
+  if (!isScopeDomainAvailable(scope, domain)) return true
+  // 平台没有对应采集组件 ⇒ **没勾**时不能勾；**已勾**的允许取消
+  if (!isScopeDomainPlatformSupported(scope, domain)) {
+    return !(scope.data_domains || []).includes(domain)
+  }
+  return false
+}
+
 function getDomainLabel(domain) {
   const option = getAvailableDomainOptions().find((item) => item.value === domain)
   return option?.label || domain
@@ -1230,13 +1317,19 @@ function buildScopeFromAccount(account, existingScope = null) {
   const dataDomains = existingScope?.data_domains?.length
     ? existingScope.data_domains.filter((domain) => allowedDomains.includes(domain))
     : allowedDomains
+  // 2026-12-28：新建范围时**不要**带上该平台没有采集组件的域
+  //（否则运行时会被静默剪掉，界面还看不出来）。
+  const platformSupported = dataDomains.filter((domain) =>
+    isDomainSupportedByPlatform(account.platform, domain)
+  )
+  const scopedDomains = platformSupported.length ? platformSupported : dataDomains
   const subDomains = normalizeScopeSubDomains(
-    dataDomains,
-    existingScope?.sub_domains || buildAutoSelectedSubDomains(dataDomains)
+    scopedDomains,
+    existingScope?.sub_domains || buildAutoSelectedSubDomains(scopedDomains)
   )
   return {
     shop_account_id: account.id,
-    data_domains: [...dataDomains],
+    data_domains: [...scopedDomains],
     sub_domains: subDomains,
     enabled: existingScope?.enabled ?? true,
   }
@@ -1450,8 +1543,8 @@ async function submitCurrentConfigForm() {
   }
 }
 
-async function saveCurrentConfigFromWorkbench() {
-  if (!currentConfigSummary.value) return
+async function persistCurrentConfigScopes() {
+  if (!currentConfigSummary.value) return false
   try {
     await collectionApi.updateConfig(currentConfigSummary.value.id, {
       shop_scopes: (editableShopScopes.value || []).map((scope) => ({
@@ -1461,11 +1554,20 @@ async function saveCurrentConfigFromWorkbench() {
         sub_domains: normalizeScopeSubDomains(scope.data_domains || [], scope.sub_domains),
       })),
     })
-    ElMessage.success('当前配置已保存')
     await reloadPageData()
+    return true
   } catch (error) {
     ElMessage.error(`保存当前配置失败: ${error.message}`)
+    return false
   }
+}
+
+async function saveCurrentConfigFromWorkbench() {
+  const saved = await persistCurrentConfigScopes()
+  if (saved) {
+    ElMessage.success('当前配置已保存')
+  }
+  return saved
 }
 
 async function setCurrentConfigToAvailableDay() {
@@ -1713,6 +1815,14 @@ async function runConfig(row) {
   if (normalizeConfigGranularity(row) !== activeGranularity.value) {
     ElMessage.error(`当前页面为${activeGranularityLabel.value}，但目标配置粒度为${getGranularityLabel(row.granularity)}`)
     return
+  }
+  // 2026-12-28：有**未保存**的域改动 ⇒ 先保存再执行。
+  // ⚠ 否则后端按已保存配置建任务 ⇒ 刚勾的「库存」压根不在任务里，
+  //    而界面不提示 ⇒ 「勾了没跑」。
+  if (hasUnsavedScopeChanges.value) {
+    const saved = await persistCurrentConfigScopes()
+    if (!saved) return
+    ElMessage.success('已按当前勾选保存配置')
   }
   try {
     const runResult = await collectionApi.runConfig(row.id, {
@@ -2073,6 +2183,31 @@ onMounted(() => {
   margin-top: 8px;
   color: #f56c6c;
   font-size: 12px;
+}
+
+/* 2026-12-28：本次运行里**没跑**的数据域（能力闸 / 组件闸）—— 用警示色，
+   不跟「失败」混为一谈：任务本身是成功的，只是这些域没执行。 */
+.queue-item-skipped {
+  margin-top: 6px;
+  color: #e6a23c;
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.queue-item-skipped-title {
+  font-weight: 600;
+}
+
+.queue-item-skipped-item {
+  color: #b88230;
+}
+
+/* 平台没有对应采集组件的数据域：标出来，避免「勾了没跑」看不懂。 */
+.domain-option-unsupported {
+  color: #e6a23c;
+  text-decoration: underline dotted;
 }
 
 .workbench-layout {

@@ -154,6 +154,8 @@ async def _build_config_run_response_payload(
         "started_at": run.started_at,
         "completed_at": run.completed_at,
         "error_message": run.error_message,
+        # 2026-12-28：没跑的数据域 + 原因（界面直接回显「勾了没跑」）
+        "skipped_targets": getattr(run, "skipped_targets", None),
         "task_count": len(task_rows),
         "active_task_count": active_task_count,
         "terminal_task_count": terminal_task_count,

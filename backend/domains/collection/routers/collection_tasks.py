@@ -110,6 +110,8 @@ def _build_config_run_response_payload(run: Any) -> dict:
         "started_at": getattr(run, "started_at", None),
         "completed_at": getattr(run, "completed_at", None),
         "error_message": getattr(run, "error_message", None),
+        # 2026-12-28：没跑的数据域 + 原因（界面直接回显「勾了没跑」）
+        "skipped_targets": getattr(run, "skipped_targets", None),
         "created_at": getattr(run, "created_at", None),
         "updated_at": getattr(run, "updated_at", None),
     }
