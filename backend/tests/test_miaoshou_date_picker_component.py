@@ -654,16 +654,55 @@ async def test_miaoshou_date_picker_applies_custom_range_through_date_panel_fiel
     )
 
     assert result.success is True
-    # 面板四个字段都被写了（时间框写的是**纯时间**）
+    # 面板的**日期**字段被写了
     assert page.start_date.filled_values == ["2026-12-01"]
     assert page.end_date.filled_values == ["2026-12-05"]
-    assert page.start_time.filled_values == ["00:00:00"]
-    assert page.end_time.filled_values == ["23:59:59"]
+    # ⚠ 2026-12-28：正常路径**只写日期** —— 时间框一个都不碰
+    # （碰时间框会弹出时/分/秒子面板，纯属自己增加压力）。
+    assert page.start_time.filled_values == []
+    assert page.end_time.filled_values == []
     # 「确定」被点了（= 提交面板模型）
     assert page.confirm.clicked == 1
     # 权威路径下**不**直接写行内区间框
     assert page.inline_start.filled_values == []
     assert page.inline_end.filled_values == []
+
+
+@pytest.mark.asyncio
+async def test_miaoshou_date_picker_writes_time_fields_only_when_page_keeps_stale_time() -> (
+    None
+):
+    """2026-12-28：妙手沿用上一次的时间 ⇒ **第二段**才补写时间框。
+
+    只改日期时妙手会把页面上一次的时间（实测 ``08:15:00``）带进新区间 ⇒
+    行内区间的时间不是全天 ⇒ 触发兜底：补写两个时间框（**纯时间**）并重新
+    提交；最终行内区间必须是全天。
+    """
+    component = MiaoshouDatePicker(_ctx())
+    page = _PanelDatePage()
+    # 页面遗留的脏时间（面板时间框里的初值）
+    page.start_time.current_value = "08:15:00"
+    page.end_time.current_value = "19:45:00"
+
+    result = await component.apply_custom_range(
+        page,
+        MiaoshouCustomDateRange(
+            start_date="2026-12-01",
+            end_date="2026-12-05",
+            start_time="00:00:00",
+            end_time="23:59:59",
+        ),
+    )
+
+    assert result.success is True
+    # 兜底写的是**纯时间**（写完整时间戳会被妙手解析成当前时刻）
+    assert page.start_time.filled_values == ["00:00:00"]
+    assert page.end_time.filled_values == ["23:59:59"]
+    # 第一段提交日期 + 第二段提交时间 = 两次「确定」
+    assert page.confirm.clicked == 2
+    # 最终行内区间 = 全天
+    assert page.inline_start.current_value == "2026-12-01 00:00:00"
+    assert page.inline_end.current_value == "2026-12-05 23:59:59"
 
 
 @pytest.mark.asyncio

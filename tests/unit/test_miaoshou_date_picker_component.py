@@ -85,7 +85,15 @@ class _FakeInput:
 
 
 class _FakePanel:
-    """日期面板替身（``.jx-picker-panel``）。"""
+    """日期面板替身（``.jx-picker-panel``）。
+
+    ⚠ 2026-12-28：时间框在页面上**本来就有值**（妙手沿用上一次的时间），
+    所以替身要能模拟两种页面状态：
+
+    * ``initial_times=("00:00:00", "23:59:59")`` —— 干净页面（时间恰巧全天）
+    * ``initial_times=("08:15:00", "19:45:00")`` —— 脏时间页面（只改日期时
+      妙手会把这两个值原样带进新区间）
+    """
 
     def __init__(
         self,
@@ -93,13 +101,17 @@ class _FakePanel:
         visible: bool = False,
         inputs: list[_FakeInput] | None = None,
         on_confirm: Callable[["_FakePanel"], None] | None = None,
+        initial_times: tuple[str, str] = ("00:00:00", "23:59:59"),
     ) -> None:
         self.visible = visible
-        self.inputs: list[_FakeInput] = (
-            [_FakeInput(placeholder) for placeholder in PANEL_PLACEHOLDERS]
-            if inputs is None
-            else inputs
-        )
+        if inputs is None:
+            inputs = [
+                _FakeInput("开始日期"),
+                _FakeInput("开始时间", value=initial_times[0]),
+                _FakeInput("结束日期"),
+                _FakeInput("结束时间", value=initial_times[1]),
+            ]
+        self.inputs: list[_FakeInput] = inputs
         self.confirm_clicks = 0
         self._on_confirm = on_confirm
 
@@ -292,8 +304,12 @@ def _picker() -> MiaoshouDatePicker:
     return MiaoshouDatePicker(ctx, OrdersSelectors())
 
 
-def _build_page(*, panel_visible: bool = True) -> _FakePage:
-    page = _FakePage(panels=[_FakePanel(visible=panel_visible)])
+def _build_page(
+    *, panel_visible: bool = True, initial_times: tuple[str, str] = ("00:00:00", "23:59:59")
+) -> _FakePage:
+    page = _FakePage(
+        panels=[_FakePanel(visible=panel_visible, initial_times=initial_times)]
+    )
     page.line_start = _FakeCombobox("开始日期", page)
     page.line_end = _FakeCombobox("结束日期", page)
     page.inline_inputs = [page.line_start, page.line_end]
@@ -316,21 +332,83 @@ async def test_panel_fields_are_written_without_pressing_enter() -> None:
 
 
 async def test_panel_fields_are_written_inside_panel_not_inline_inputs() -> None:
-    """回归点 2：面板字段必须写在**面板内部**，不能命中行内同名输入框。"""
+    """回归点 2：面板字段必须写在**面板内部**，不能命中行内同名输入框。
+
+    ⚠ 2026-12-28：正常路径**只写日期** —— 时间框一个都不碰
+    （碰时间框会弹出时/分/秒子面板，纯属自己增加压力）。
+    """
     page = _build_page()
     result = await _picker().apply_custom_range(page, RANGE)
 
     assert result.success is True
     panel = page.panels[0]
-    # 2026-12-21 真实页面取证：面板时间框存**纯时间**，不是完整时间戳
     assert panel.input("开始日期").filled == ["2026-12-01"]
     assert panel.input("结束日期").filled == ["2026-12-05"]
-    assert panel.input("开始时间").filled == ["00:00:00"]
-    assert panel.input("结束时间").filled == ["23:59:59"]
+    # 正常路径**不写时间框**
+    assert panel.input("开始时间").filled == []
+    assert panel.input("结束时间").filled == []
 
     # 行内输入框一个都不该被写（写了就说明定位跑到了行内）
     assert page.line_start.filled == []
     assert page.line_end.filled == []
+
+
+async def test_clean_page_never_touches_time_fields() -> None:
+    """2026-12-28 核心回归：页面时间恰巧是全天时 ⇒ **全程不碰时间框**。
+
+    只写两个日期、只提交一次「确定」，行内区间直接就是全天。
+    """
+    page = _build_page(initial_times=("00:00:00", "23:59:59"))
+    result = await _picker().apply_custom_range(page, RANGE)
+
+    assert result.success is True
+    panel = page.panels[0]
+    assert panel.input("开始时间").filled == []
+    assert panel.input("结束时间").filled == []
+    assert panel.confirm_clicks == 1
+    assert page.line_start.value == "2026-12-01 00:00:00"
+    assert page.line_end.value == "2026-12-05 23:59:59"
+
+
+async def test_dirty_time_page_triggers_time_fallback() -> None:
+    """妙手沿用上一次的时间（实测 ``08:15:00``）⇒ 触发第二段兜底。
+
+    兜底只写**纯时间**，并重新提交；最终行内区间必须是全天。
+    """
+    page = _build_page(initial_times=("08:15:00", "19:45:00"))
+    result = await _picker().apply_custom_range(page, RANGE)
+
+    assert result.success is True
+    panel = page.panels[0]
+    # 第一段只写日期；第二段才补写时间
+    assert panel.input("开始时间").filled == ["00:00:00"]
+    assert panel.input("结束时间").filled == ["23:59:59"]
+    assert panel.confirm_clicks == 2
+    assert page.line_start.value == "2026-12-01 00:00:00"
+    assert page.line_end.value == "2026-12-05 23:59:59"
+
+
+async def test_dirty_time_fallback_failure_is_explicit() -> None:
+    """兜底也失败 ⇒ **明确报错**（绝不静默带着脏时间去导出）。"""
+    page = _build_page(initial_times=("08:15:00", "19:45:00"))
+    panel = page.panels[0]
+    # 妙手拒绝纯时间值 ⇒ 回读变成别的时间 ⇒ 兜底必然失败
+    panel.input("开始时间")._transform = lambda _v: "20:06:12"
+    panel.input("结束时间")._transform = lambda _v: "20:06:12"
+
+    with pytest.raises(RuntimeError, match="面板模型仍是旧值"):
+        await _picker().apply_custom_range(page, RANGE)
+
+
+async def test_date_mismatch_after_confirm_is_explicit() -> None:
+    """面板提交后行内日期对不上 ⇒ 明确报错（不静默通过）。"""
+    page = _build_page()
+    panel = page.panels[0]
+    # 行内回读始终拿不到目标日期（面板提交后不同步行内区间）
+    panel._on_confirm = None
+
+    with pytest.raises(RuntimeError, match="未正确应用"):
+        await _picker().apply_custom_range(page, RANGE)
 
 
 async def test_open_panel_is_idempotent_when_a_later_panel_is_visible() -> None:
@@ -397,8 +475,10 @@ async def test_panel_time_field_is_written_as_pure_time() -> None:
 
     写完整时间戳（``2026-12-01 00:00:00``）会被妙手解析失败 ⇒ 回读变成
     **打开面板那一刻的当前时间**（实测 ``20:06:12``）⇒ 区间整体偏移。
+
+    ⚠ 2026-12-28：时间框只在**第二段兜底**里才被写，且必须是纯时间。
     """
-    page = _build_page()
+    page = _build_page(initial_times=("08:15:00", "19:45:00"))
     panel = page.panels[0]
     # 模拟妙手：收到非纯时间值 ⇒ 回落到当前时间
     panel.input("开始时间")._transform = lambda v: "20:06:12" if " " in v else v
@@ -413,7 +493,7 @@ async def test_panel_time_field_is_written_as_pure_time() -> None:
 
 async def test_full_timestamp_in_time_field_is_rejected() -> None:
     """反向锁：时间框若拿到完整时间戳，回读必然不匹配 ⇒ 明确失败（不静默通过）。"""
-    page = _build_page()
+    page = _build_page(initial_times=("08:15:00", "19:45:00"))
     panel = page.panels[0]
     panel.input("开始时间")._transform = lambda _v: "20:06:12"
     panel.input("结束时间")._transform = lambda _v: "20:06:12"
@@ -421,13 +501,14 @@ async def test_full_timestamp_in_time_field_is_rejected() -> None:
     with pytest.raises(RuntimeError, match="面板模型仍是旧值"):
         await _picker().apply_custom_range(page, RANGE)
 
-    assert panel.confirm_clicks == 0
+    assert panel.confirm_clicks == 1  # 只有第一段（提交日期）点过确定
 
 
 async def test_custom_time_is_normalised_to_full_day() -> None:
-    """2026-12-21 决策：业务只关心日期，时间固定全天（调用方传的时间不生效）。
+    """2026-12-21 决策：业务只关心日期，调用方传的时间**不生效**。
 
-    但时间框**仍然显式写入** —— 只改日期时妙手会沿用页面上一次的脏时间。
+    ⚠ 2026-12-28：正常路径连时间框都不写 ⇒ 页面时间恰巧全天时区间就是
+    全天；页面时间是脏的 ⇒ 兜底补写成全天。
     """
     page = _build_page()
     result = await _picker().apply_custom_range(
@@ -442,8 +523,10 @@ async def test_custom_time_is_normalised_to_full_day() -> None:
 
     assert result.success is True
     panel = page.panels[0]
-    assert panel.input("开始时间").filled == ["00:00:00"]
-    assert panel.input("结束时间").filled == ["23:59:59"]
+    assert panel.input("开始时间").filled == []
+    assert panel.input("结束时间").filled == []
+    assert page.line_start.value == "2026-12-01 00:00:00"
+    assert page.line_end.value == "2026-12-05 23:59:59"
 
 
 async def test_legacy_page_without_panel_structure_falls_back_to_inline() -> None:

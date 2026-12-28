@@ -19,12 +19,21 @@ from modules.platforms.miaoshou.components.purchase_config import PurchaseSelect
 #:
 #: ⚠ 2026-12-21 用户决策：业务上**只关心日期**，不需要自定义时分秒。
 #:
-#: ⚠ 但时间框**仍然必须显式写入** —— 2026-12-21 真实页面实测：
-#:    只改日期、完全不碰时间框时，妙手会**沿用页面上一次的时间值**
-#:    （实测区间 ``08:15:00 ~ 19:45:00`` 被原样带进新区间），
-#:    **不会**自动回到 ``00:00:00 ~ 23:59:59``。
+#: ⚠ 2026-12-28 用户决策（第二次细化）：**平时根本不碰时间框**。
+#:    面板里「开始时间 / 结束时间」两个格子一旦被 fill 就会弹出时/分/秒
+#:    子面板（见用户截图），多两个字段 = 多两次写入 + 多两次回读校验，
+#:    纯属自己给自己增加压力。
 #:
-#: ⇒ 不写时间框 ⇒ 把脏时间带进导出区间 ⇒ 采集区间与业务口径不一致。
+#: ⚠ 但**不能一次都不写** —— 2026-12-21 真实页面实测：只改日期、完全不碰
+#:    时间框时，妙手会**沿用页面上一次的时间值**（实测区间
+#:    ``08:15:00 ~ 19:45:00`` 被原样带进新区间），不会自动回到全天。
+#:
+#: ⇒ 两段式（2026-12-28）：
+#:    1. **只写日期**、只校验日期 —— 时间框一个都不碰；
+#:    2. 提交后回读行内区间：时间已经是全天 ⇒ 直接通过；
+#:       时间被妙手带成了脏值 ⇒ **才**走第二段补写时间框（纯时间）。
+#:
+#: ⇒ 正常路径零时间操作；异常路径仍有兜底，不会静默导出错误区间。
 DEFAULT_START_TIME: Final[str] = "00:00:00"
 DEFAULT_END_TIME: Final[str] = "23:59:59"
 
@@ -352,14 +361,114 @@ class MiaoshouDatePicker(DatePickerComponent):
             pass
         return any(part and part in normalized for part in variants)
 
+    async def _read_inline_range_values(self, page: Any) -> tuple[str, str]:
+        """回读行内区间的开始 / 结束值。
+
+        兼容妙手所有已知日期控件标签：
+        - "开始时间" / "结束时间"：orders
+        - "创建日期" / "创建时间"：purchase
+        """
+        start_value = ""
+        end_value = ""
+        for name in ("开始时间", "创建日期"):
+            try:
+                start_value = await self._read_combobox_value(page, name)
+                if start_value:
+                    break
+            except Exception:
+                continue
+        for name in ("结束时间", "创建时间"):
+            try:
+                end_value = await self._read_combobox_value(page, name)
+                if end_value:
+                    break
+            except Exception:
+                continue
+        return start_value, end_value
+
+    @staticmethod
+    def _split_inline_value(value: str) -> tuple[str, str]:
+        """把行内区间值拆成 ``(日期, 时间)``。
+
+        ``2026-12-01 08:15:00`` → ``("2026-12-01", "08:15:00")``；
+        只有日期时时间部分为空串。
+        """
+        parts = (value or "").split()
+        if not parts:
+            return "", ""
+        return parts[0], (parts[1] if len(parts) > 1 else "")
+
+    @classmethod
+    def _inline_times_are_full_day(cls, start_value: str, end_value: str) -> bool:
+        """行内区间的时间部分是不是「全天」。
+
+        ⚠ 2026-12-28：妙手行内区间框显示的是「日期 + 时间」拼起来的完整
+        时间戳（``2026-12-01 08:15:00``）。**只改日期时妙手会沿用页面上
+        一次的时间** ⇒ 这里判 False ⇒ 触发第二段兜底（补写时间框）。
+
+        ⚠ 行内值**没有时间部分**时（老页面只有日期）⇒ 视为全天。
+        """
+        start_time = cls._split_inline_value(start_value)[1]
+        end_time = cls._split_inline_value(end_value)[1]
+        if not start_time and not end_time:
+            return True
+        return start_time in {"00:00:00", "00:00"} and end_time in {
+            "23:59:59",
+            "23:59",
+        }
+
+    async def _wait_inline_range(
+        self, page: Any, date_range: MiaoshouCustomDateRange
+    ) -> dict[str, Any]:
+        """轮询回读行内区间，返回判定结果（**不抛错**）。
+
+        返回 ``{"dates_ok": bool, "full_day": bool, "start": str, "end": str}``：
+        - ``dates_ok``：行内显示的**日期**是不是目标区间；
+        - ``full_day``：行内显示的**时间**是不是全天。
+
+        ⚠ 2026-12-28：这两件事**分开判** —— 日期对但时间脏（妙手沿用了上
+        一次的时间）不该判成失败，而该触发时间兜底。
+        """
+        deadline_ms = int(getattr(self.sel, "date_applied_timeout_ms", 10000))
+        interval_ms = int(getattr(self.sel, "date_applied_poll_interval_ms", 400))
+        waited_ms = 0
+        start_value = ""
+        end_value = ""
+        while True:
+            start_value, end_value = await self._read_inline_range_values(page)
+            dates_ok = self._date_matches(
+                start_value, date_range.start_date
+            ) and self._date_matches(end_value, date_range.end_date)
+            full_day = self._inline_times_are_full_day(start_value, end_value)
+            if dates_ok:
+                return {
+                    "dates_ok": True,
+                    "full_day": full_day,
+                    "start": start_value,
+                    "end": end_value,
+                }
+            if waited_ms >= deadline_ms:
+                break
+            try:
+                await page.wait_for_timeout(interval_ms)
+            except Exception:
+                # 页面替身可能不支持 wait_for_timeout ⇒ 不能因此跳过计数，
+                # 否则这个循环永远退不出去。
+                await asyncio.sleep(interval_ms / 1000)
+            waited_ms += interval_ms
+        return {
+            "dates_ok": False,
+            "full_day": False,
+            "start": start_value,
+            "end": end_value,
+        }
+
     async def _wait_custom_range_applied(
         self, page: Any, date_range: MiaoshouCustomDateRange
     ) -> None:
         # 兼容妙手所有已知日期控件标签：
         # - "开始时间" / "结束时间"：orders
         # - "创建日期" / "创建时间"：purchase
-        start_names = ("开始时间", "创建日期")
-        end_names = ("结束时间", "创建时间")
 
         # ⚠ 2026-12-14：旧实现写死 10×200ms≈2s。慢网下控件值回落定 ⇒
         #    误报「自定义时间范围未正确应用」⇒ 改成**可配置的预算**。
@@ -367,22 +476,7 @@ class MiaoshouDatePicker(DatePickerComponent):
         interval_ms = int(getattr(self.sel, "date_applied_poll_interval_ms", 400))
         waited_ms = 0
         while True:
-            start_value = ""
-            end_value = ""
-            for name in start_names:
-                try:
-                    start_value = await self._read_combobox_value(page, name)
-                    if start_value:
-                        break
-                except Exception:
-                    continue
-            for name in end_names:
-                try:
-                    end_value = await self._read_combobox_value(page, name)
-                    if end_value:
-                        break
-                except Exception:
-                    continue
+            start_value, end_value = await self._read_inline_range_values(page)
             if self._matches_expected_display(
                 start_value, date_range.start_date, date_range.start_time
             ) and self._matches_expected_display(
@@ -607,7 +701,11 @@ class MiaoshouDatePicker(DatePickerComponent):
         return time_str[:5] in normalized or time_str in normalized
 
     async def _apply_range_via_panel(
-        self, page: Any, date_range: MiaoshouCustomDateRange
+        self,
+        page: Any,
+        date_range: MiaoshouCustomDateRange,
+        *,
+        include_time: bool = True,
     ) -> bool:
         """通过日期**面板自身的字段**设置区间（权威路径）。
 
@@ -640,6 +738,10 @@ class MiaoshouDatePicker(DatePickerComponent):
         ⚠ 但「重试」≠「兜底」：两轮都失败仍然**明确报错**，既不退到行内
         直写、也**绝不**点「确定」提交旧模型 —— 那会把结束日期回写成
         「今天」，导出多带一整段数据。
+
+        ⚠ 2026-12-28：``include_time=False`` 时**只写日期、完全不碰时间框**
+        （正常路径）。``include_time=True`` 只在「妙手沿用了脏时间」时用于
+        第二段兜底。
         """
         if not await self._panel_structure_exists(page):
             # 页面上没有日期面板结构 ⇒ 不存在「面板模型回写筛选条件」的风险
@@ -649,7 +751,9 @@ class MiaoshouDatePicker(DatePickerComponent):
         last_reason = ""
         for _ in range(2):
             await self._ensure_panel_open(page)
-            ok, last_reason = await self._fill_panel_fields(page, date_range)
+            ok, last_reason = await self._fill_panel_fields(
+                page, date_range, include_time=include_time
+            )
             if ok:
                 # 「确定」= 提交面板模型（面板随即关闭，行内区间同步为新值）。
                 if not await self._click_panel_confirm(page):
@@ -696,9 +800,13 @@ class MiaoshouDatePicker(DatePickerComponent):
         return any(part and part in normalized for part in variants)
 
     async def _fill_panel_fields(
-        self, page: Any, date_range: MiaoshouCustomDateRange
+        self,
+        page: Any,
+        date_range: MiaoshouCustomDateRange,
+        *,
+        include_time: bool = True,
     ) -> tuple[bool, str]:
-        """写面板的四个输入框并回读校验。
+        """写面板的输入框并回读校验。
 
         ⚠ 回读也带重试：慢网下 Vue 的响应式更新比 fill 慢 ⇒ 刚写完立刻回读
         可能拿到旧值 ⇒ 误判失败。
@@ -707,6 +815,10 @@ class MiaoshouDatePicker(DatePickerComponent):
         * 面板的「开始日期 / 结束日期」框存**纯日期**（``2026-12-01``）；
         * 面板的「开始时间 / 结束时间」框存**纯时间**（``00:00:00``），
           **不是**完整时间戳 ⇒ 写完整时间戳会被解析成当前时刻。
+
+        ⚠ 2026-12-28：``include_time=False`` 时**只写日期、完全不碰时间框**
+        （业务只关心日期；碰时间框会弹出时/分/秒子面板，纯属自找麻烦）。
+        时间兜底（脏时间纠正）走 ``include_time=True``。
 
         ⚠ 2026-12-21：返回 ``(是否成功, 失败原因)`` —— 失败原因会带进
         上层异常信息，排查时能直接看到是哪个字段、读到什么值。
@@ -718,8 +830,11 @@ class MiaoshouDatePicker(DatePickerComponent):
             "end_time": date_range.end_time,
         }
         placeholders = dict(self.sel.date_panel_field_names)
-        # 先写两个日期，再写两个时间戳（面板的「时间」框存的是完整时间戳）。
-        for key in ("start_date", "end_date", "start_time", "end_time"):
+        # 先写两个日期；时间框**只在 include_time=True 时**才写（2026-12-28）。
+        write_order = ["start_date", "end_date"]
+        if include_time:
+            write_order += ["start_time", "end_time"]
+        for key in write_order:
             placeholder = placeholders.get(key)
             if placeholder is None:
                 return False, f"缺少面板字段配置：{key}"
@@ -731,18 +846,22 @@ class MiaoshouDatePicker(DatePickerComponent):
         verify_attempts = max(
             1, int(getattr(self.sel, "date_panel_field_verify_attempts", 3))
         )
-        for key, expected_date, expected_time in (
+        verify_targets = [
             ("start_date", date_range.start_date, date_range.start_time),
             ("end_date", date_range.end_date, date_range.end_time),
-            ("start_time", date_range.start_date, date_range.start_time),
-            ("end_time", date_range.end_date, date_range.end_time),
-        ):
+        ]
+        if include_time:
+            verify_targets += [
+                ("start_time", date_range.start_date, date_range.start_time),
+                ("end_time", date_range.end_date, date_range.end_time),
+            ]
+        for key, expected_date, expected_time in verify_targets:
             placeholder = placeholders.get(key)
             matched = False
             actual = ""
             for _ in range(verify_attempts):
                 if await self._date_panel_state(page) is not True:
-                    # 面板已被收起 ⇒ 后面三个字段不可能再写进去 ⇒ 立刻失败，
+                    # 面板已被收起 ⇒ 后面几个字段不可能再写进去 ⇒ 立刻失败，
                     # 交由上层重新打开面板重写（诊断信息也更明确）。
                     return False, f"{placeholder} 回读失败：日期面板已被收起"
                 actual = await self._read_panel_field(page, placeholder or "")
@@ -787,9 +906,16 @@ class MiaoshouDatePicker(DatePickerComponent):
         （见 ``_apply_range_via_panel`` 的实测说明）。
 
         ⚠ 2026-12-21：**时间部分固定为全天**（``00:00:00 ~ 23:59:59``）。
-        业务只关心日期，调用方传入的时分秒一律被规整为默认值 —— 但时间框
-        **仍然显式写入**（只改日期时妙手会沿用页面上一次的脏时间，实测
-        ``08:15:00`` 被原样带进新区间）。
+        业务只关心日期，调用方传入的时分秒一律被规整为默认值。
+
+        ⚠ 2026-12-28：**两段式** —— 平时只碰日期，时间只在必要时兜底：
+        1. 第一段：面板**只写日期**、只校验日期，时间框一个都不碰
+           （碰时间框会弹出时/分/秒子面板，纯属自己增加压力）；
+        2. 提交后回读行内区间：时间已是全天 ⇒ 直接通过；时间被妙手沿用成
+           脏值（实测 ``08:15:00``）⇒ **第二段**才补写时间框（纯时间）。
+
+        ⇒ 正常路径零时间操作；异常路径有兜底，且失败时**明确报错**，
+        绝不静默带着脏时间去导出。
         """
         date_range = MiaoshouCustomDateRange(
             start_date=date_range.start_date,
@@ -797,13 +923,37 @@ class MiaoshouDatePicker(DatePickerComponent):
             start_time=DEFAULT_START_TIME,
             end_time=DEFAULT_END_TIME,
         )
-        if await self._apply_range_via_panel(page, date_range):
+        if await self._apply_range_via_panel(page, date_range, include_time=False):
             # 先确认面板已收起，再回读行内区间值 —— 否则可能读到面板里的
             # 输入框（同名）⇒ 误判「已生效」。
             await self._wait_panel_closed(page)
-            await self._wait_custom_range_applied(page, date_range)
-            return DatePickResult(
-                success=True, message="ok", option=DateOption.YESTERDAY
+            outcome = await self._wait_inline_range(page, date_range)
+            if outcome["dates_ok"] and outcome["full_day"]:
+                # 正常路径：日期对、时间是全天 ⇒ **全程没碰过时间框**。
+                return DatePickResult(
+                    success=True, message="ok", option=DateOption.YESTERDAY
+                )
+            if outcome["dates_ok"]:
+                # 妙手沿用了上一次的时间（实测 ``08:15:00``）⇒ 只有这种
+                # 情况才走第二段兜底：补写两个时间框（纯时间）。
+                if await self._apply_range_via_panel(page, date_range, include_time=True):
+                    await self._wait_panel_closed(page)
+                    fixed = await self._wait_inline_range(page, date_range)
+                    if fixed["dates_ok"] and fixed["full_day"]:
+                        return DatePickResult(
+                            success=True, message="ok", option=DateOption.YESTERDAY
+                        )
+                    raise RuntimeError(
+                        "日期区间已生效，但时间不是全天且自动纠正失败："
+                        f"开始={fixed['start']!r} 结束={fixed['end']!r}"
+                    )
+                raise RuntimeError(
+                    "日期区间已生效，但妙手沿用了上一次的时间且自动纠正失败："
+                    f"开始={outcome['start']!r} 结束={outcome['end']!r}"
+                )
+            raise RuntimeError(
+                "自定义时间范围未正确应用（面板已提交，但行内区间不匹配）："
+                f"开始={outcome['start']!r} 结束={outcome['end']!r}"
             )
 
         if await self._type_range_inputs(page, date_range):
