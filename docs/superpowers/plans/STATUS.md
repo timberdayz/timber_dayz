@@ -39,17 +39,16 @@
 - 状态：Batch 0–6 已落地（守卫 `scripts/verify_playwright_version_ssot.py` 进 CI 根契约清单，两端 dry-run 实测同一 revision）；**待办（不在本批范围）**：`frontend/scripts/playwrightFrontendSmoke.mjs` 只注入 localStorage，而应用已改 httpOnly cookie 鉴权 ⇒ smoke 27/27 全红是脚本自身缺陷（对照实验：带真实 cookie 时 Chromium 159 路由 3/3 正常）
 - 待办 2（不在本批范围）：采集镜像 `playwright install chromium` 走官方 CDN，实测本机仅 **13.7 KB/s**（国内镜像 3.67 MB/s，差 267 倍）⇒ 国内构建耗时以小时计；建议给 `Dockerfile.collection` 加 `PLAYWRIGHT_DOWNLOAD_HOST` build ARG
 
-## 最新发布：v7.50.0（2026-12-21）
+## 最新发布：v7.51.0（2026-12-28）
 
-- **妙手订单日期控件真源 + 采集配置默认月粒度**（完整证据见 `CHANGELOG.md` 的 `[v7.50.0]` 节）
-  - **现象**：采集机跑妙手订单采集卡在日期控件，报「面板模型是旧值，继续会导出错误区间」；开发环境同页面正常。
-  - **真根因（2026-12-21 真实页面取证，推翻最初三个假设）**：① 妙手**行内**区间框 placeholder 与面板内字段**同名**（「开始时间/结束时间」）⇒ 旧实现全页定位 `.first` 命中**行内**框，面板模型从未同步；② 面板内时间框只存**纯时间**，写完整时间戳会被解析成**打开面板那一刻的当前时刻**（实测 `20:06:12`）；③ 按回车**不会**关面板。
-  - **修复**：面板字段定位限定在**可见面板内部**（「确定」同口径）；时间框写纯时间；面板可见性判定改「任一可见即算打开」；开面板幂等；权威路径整体重试一轮并带现场信息，**绝不**退到行内直写、**绝不**提交旧模型；时间固定全天（只改日期时妙手会沿用页面旧时间 `08:15:00`）。
-  - **验收**：旧组件原样复现原报错；新组件 `success=True`，行内 `2026-12-02 00:00:00 ~ 2026-12-04 23:59:59`，搜索参数与目标区间一致；新增 `tests/unit/test_miaoshou_date_picker_component.py`（10 例），`backend/tests -k miaoshou` 232 passed。
-  - **采集配置页**：默认粒度「日」改「月」+ URL/localStorage 持久化（**只改视图默认值**，数据缺省仍 daily 兜底）；粒度定义收进 `frontend/src/constants/collection.js` 单点；删掉前端硬编码的调度描述副本（后端 description 是唯一真源，旧副本会**说谎**）；顶部区精简；新增 `collectionGranularitySsot.test.mjs` 守护前后端映射一致；前端 280 passed。
-  - **生产已发版并验收（2026-12-21 实测）**：run `50744274373` 全绿；7 容器全 healthy、镜像全 v7.50.0、容器内 `VERSION` = v7.50.0；内外网 `/api/healthz/ready` = ready / v7.50.0 / database=connected / dashboard=ready；`deploy-logs` 只有**一个**新批次 `20261221_144542`；迁移链头仍 `current_schema_20261248_...`（本批无新迁移）；nginx **5xx = 0**；线上前端 chunk 含本批新代码。
-  - **⚠ 采集配置页在生产上本就没有数据**（存量架构事实，非本批引入）—— 见下节。
-  - **上一版 v7.49.1** 已上线并验收，证据见 archive。
+- **库存域可见性批 1 + 库存导出等待预算**（完整证据见 `CHANGELOG.md` 的 `[v7.51.0]` 节）
+  - **现象**：采集任务「部分成功」，库存域失败；运行记录看不出被剪掉的域。
+  - **真根因（2026-12-28 导出记录取证）**：妙手「导出记录」里 13:49 那条状态为**成功**且可下载 ⇒ 是组件等满**写死的 180s** 主动放弃。增量窗口 45 天（上次成功采集 11-14）⇒ 结果集 1028 条接近全量；历史全量导出实测 **182s**，本就贴着旧上限。
+  - **修复**：等待预算改由 `InventorySelectors.download_event_timeout_ms` 提供（默认 **600s**）；下载阶段失败时把妙手当时的导出进度写进结构化 reason（`export_progress=60%`）；被静默剪掉的域（能力闸 / 组件闸 / 预检失败）落 `core.collection_config_runs.skipped_targets`（迁移 `20261249`）并随接口回显；前端执行前自动保存未落库的勾选，平台不支持的域灰显并给说明（不隐藏，避免历史配置看不见也改不掉）。
+  - **验证**：`backend/tests -k "miaoshou or inventory"` **455 passed**；全量 `backend/tests` 6582 passed / 2 failed、`tests` 873 passed / 1 failed（3 个失败均在基线提交 `60032068` 复现，与本批无关）；前端 287 passed + `npm run build` 通过。
+  - **生产已发版并验收（2026-12-28 实测）**：run `52244407647` 全绿（Deploy to Production 5m53s）；7 容器全 healthy、镜像全 v7.51.0、容器内 `VERSION` = v7.51.0；`/api/healthz/ready` = ready / v7.51.0 / database=connected / dashboard=ready；`deploy-logs` 只有**一个**新批次 `20261228_151338`；迁移链头 `current_schema_20261249_collection_run_skipped_targets`（新列 `skipped_targets jsonb` 已在生产存在）；nginx **5xx = 0**。
+  - **待验证**：库存域 600s 预算尚未真机复跑（下次真实采集即验证；跑成功后增量窗口会回到正常宽度）。
+  - **上一版 v7.50.0** 已上线并验收，证据见 archive。
 
 ## 已知未落地项
 

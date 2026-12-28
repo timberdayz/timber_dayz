@@ -1,4 +1,84 @@
 # Changelog - 西虹 ERP 系统
+## [v7.51.0] - 2026-12-28 - 库存域可见性批 1 + 库存导出等待预算
+
+> **含 1 个新迁移**（`20261249`：`core.collection_config_runs` 新增可空 JSONB 列 `skipped_targets`）；
+> 回滚 = 重新部署上一个 tag（v7.50.0）。
+> 生产只读验收：run `52244407647` 全绿，7 容器全 healthy，镜像全 v7.51.0。
+
+### 一、库存域为什么失败：妙手生成成功，是我们等太短
+
+任务 `f8d8250e`（2026-12-28 13:46，来源配置 27）状态「部分成功」：`orders:shopee` /
+`orders:tiktok` 完成，`inventory` 失败：
+
+```
+StepExecutionError: Export failed: download_failed: stage=download_saved status=failed
+reason=Page.expect_download: Timeout 180000ms exceeded while waiting for event "download"
+current_url=https://erp.91miaoshou.com/warehouse/checklist matched_signal=page.expect_download
+```
+
+2026-12-28 在真实页面上取证（只读接管已登录浏览器，未启动 / 未关闭任何浏览器进程）：
+打开「导入/导出商品 → 导出记录」，那条记录是 ——
+
+| 文件名称 | 导出时间 | 状态 | 操作 |
+|---|---|---|---|
+| 导出仓库清单-20261228134918 | 2026-12-28 13:49:18 | **成功** | 下载数据 |
+
+⇒ 妙手后台把文件生成完了，**是组件等满写死的 180 秒主动放弃**（失败截图里「正在导出」
+进度条停在 **60%**）。三个放大因素：
+
+1. **增量窗口变成 45 天**：`inventory_incremental_range` = `2026-11-13 06:30 → 2026-12-28 05:46`
+   （上次成功采集是 11-14，窗口起点跟着上次走）⇒ 结果集 **1028 条 / 52 页**，接近全量。
+2. **全量导出本来就贴着线**：2026-11-03 全量 1113 行导出耗时 **182 秒**，只比旧上限少 2 秒。
+3. **库存域的预算最紧**：写死 180s，而进货域 300s、TikTok 240s。
+
+### 二、这次改了什么
+
+- **等待预算**：改由 `InventorySelectors.download_event_timeout_ms` 提供，默认 **600s**
+  （`modules/platforms/miaoshou/components/inventory_config.py`），不再写死在
+  `inventory_export.py`；注释里记下取证结论与「不要为了少等而调小」。
+- **失败带进度**：下载阶段失败时读「正在导出」弹窗的进度并写进结构化 reason
+  （`export_progress=60%`），读不到就不塞空字段 —— 一眼分清「妙手还在生成、我们等太短」
+  与「妙手根本没开始」。
+- **被静默剪掉的域可见化**：能力闸 / 组件闸 / 预检失败原本只写 `logger.info` / `warning`，
+  运行记录看不出「勾了没跑」。新增 `core.collection_config_runs.skipped_targets`
+  （迁移 `20261249`，可空 JSONB，**不回填历史**）记录被剪掉的域 + 原因 + 店铺账号，并随
+  `CollectionConfigRunResponse` 回显。
+- **前端**：有未保存勾选时**执行前自动保存**（消除「勾了没保存 → 按旧配置跑」的坑）；
+  平台不支持的域**灰显 + 说明**（不隐藏，`getAvailableDomainOptions` 语义未改，避免历史
+  配置「看不见也改不掉」）；运行队列回显「未执行的数据域：xxx —— 原因」。
+- **订单日期控件**：改两段式 —— 第一段只写 / 只校验日期并回读行内区间，日期对且为全天
+  即通过；只有行内区间不是全天时才走第二段补写纯时间，兜底失败明确报错。
+
+### 三、验证
+
+| 项 | 结果 |
+|---|---|
+| 库存 / 妙手相关 | `backend/tests -k "miaoshou or inventory"` **455 passed**（含 4 个新增用例） |
+| 后端全量 | `backend/tests` 6582 passed / 2 failed；`tests` 873 passed / 1 failed |
+| 3 个失败的归属 | 均在基线提交 `60032068` 的独立工作树上复现 ⇒ **与本批无关**（HR 绩效前端契约缺 `openCreateAdjustment`；本地控制台启动超时断言；`test_concurrent_data_sync_tasks` 单独跑是绿的，属已知顺序依赖污染） |
+| 前端 | `node --test` **287 passed**；`npm run build` 通过 |
+| 门禁 | `verify_utf8_source_hygiene` / `verify_architecture_ssot` / `verify_rules_completeness` / `verify_api_contract_consistency` 全绿（`verify_no_emoji` 为仓库既有基线红，本批未新增） |
+
+### 四、生产验收证据（2026-12-28 实测）
+
+| 项 | 结果 |
+|---|---|
+| 流水线 | run `52244407647` 全绿（镜像构建 6m34s + `Deploy to Production (Tag Release)` 5m53s） |
+| 容器 | 7 个全 healthy；镜像全 `v7.51.0`；容器内 `/app/VERSION` = v7.51.0 |
+| 健康端点 | `https://www.xihong.site/api/healthz/ready` = ready / `v7.51.0` / database=connected / dashboard=ready |
+| 部署批次 | `deploy-logs` 只有**一个**新批次 `20261228_151338` |
+| 迁移链头 | `current_schema_20261249_collection_run_skipped_targets`；生产 `core.collection_config_runs.skipped_targets` 列已存在（jsonb / nullable） |
+| nginx | 访问日志 **5xx = 0** |
+| tag 双端一致 | GitHub 与 CNB 的 `refs/tags/v7.51.0` 同为 `807b7b76b26fcd266650e7115814a96b9424a55b` |
+
+### 五、待验证 / 未做
+
+- **库存域 600 秒预算尚未真机复跑**：下一次真实采集即验证；跑成功后增量窗口会回到正常
+  宽度（窗口起点跟随上次成功采集）。
+- **批 2 / 批 3 未做**：域可选项由后端按「平台 × 已注册 stable 组件」下发；config 30 的
+  weekly / auto_prev_day 口径错配与 draft 配置梳理。
+
+
 ## [v7.50.0] - 2026-12-21 - 妙手订单日期控件真源 + 采集配置默认月粒度
 
 > **无迁移、无生产数据写入**；回滚 = 重新部署上一个 tag（v7.49.1）。

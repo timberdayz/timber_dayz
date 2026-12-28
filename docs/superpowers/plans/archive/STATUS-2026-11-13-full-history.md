@@ -2592,3 +2592,41 @@ Validate Data Flow `43467986640` / Docker Build and Push `43467986403`。
     chunk 含本批新代码（`collection-config.active-granularity` / `未配置定时` 均命中）。
   - **⚠ 采集配置页在生产上本就没有数据**（存量架构事实，非本批引入）—— 见下节。
   - **上一版 v7.49.1** 已上线并验收，证据见 archive。
+
+## 最新发布：v7.51.0（2026-12-28）
+
+- **库存域可见性批 1 + 库存导出等待预算**
+  - **生产现象**：任务 `f8d8250e`（2026-12-28 13:46）状态「部分成功」，`orders:shopee` /
+    `orders:tiktok` 完成、`inventory` 失败，报
+    `download_failed: stage=download_saved ... Page.expect_download: Timeout 180000ms`。
+  - **根因（2026-12-28 真实页面取证）**：在已登录浏览器里打开「导入/导出商品 → 导出记录」，
+    13:49 那条 `导出仓库清单-20261228134918` 状态为**成功**且有「下载数据」⇒ 妙手后台
+    把文件生成完了，**是组件等满写死的 180s 主动放弃**（失败截图里进度条停在 60%）。
+    放大因素：① 增量窗口 `2026-11-13 06:30 → 2026-12-28 05:46`（45 天，上次成功采集是
+    11-14）⇒ 结果集 1028 条 / 52 页，接近全量；② 历史全量导出（1113 行）实测 **182s**，
+    本就贴着旧上限；③ 库存域 180s 是三个妙手域里最紧的（进货 300s、TikTok 240s）。
+  - **修复**：
+    - 等待预算改由 `InventorySelectors.download_event_timeout_ms` 提供（默认 600s），不再
+      写死在 `inventory_export.py`；
+    - 下载阶段失败时读「正在导出」弹窗进度并写进结构化 reason（`export_progress=60%`），
+      读不到就不塞空字段；
+    - 被静默剪掉的域（能力闸 / 组件闸 / 预检失败）落 `core.collection_config_runs.skipped_targets`
+      （迁移 `20261249`，可空 JSONB，不回填历史）并随接口回显；
+    - 前端：有未保存勾选时执行前自动保存；平台不支持的域灰显 + 说明（`getAvailableDomainOptions`
+      语义未改，不隐藏既有勾选）。
+  - **订单日期控件**：改两段式 —— 第一段只写 / 只校验日期并回读行内区间，日期对且为全天
+    即通过；只有行内区间不是全天时才走第二段补写纯时间，兜底失败明确报错。
+  - **测试**：`backend/tests -k "miaoshou or inventory"` 455 passed（含 4 个新增用例：默认
+    600s、可覆盖、失败带进度、读不到进度不塞空字段）；全量 `backend/tests` 6582 passed /
+    2 failed、`tests` 873 passed / 1 failed —— 3 个失败均在基线提交 `60032068` 的独立
+    工作树上复现（HR 绩效前端契约缺 `openCreateAdjustment`、本地控制台启动超时断言；
+    `test_concurrent_data_sync_tasks` 单独跑是绿的，属已知顺序依赖污染）。
+  - **生产已发版并验收（2026-12-28 实测）**：run `52244407647` 全绿（镜像构建 6m34s +
+    `Deploy to Production (Tag Release)` 5m53s）；7 容器全 healthy、镜像全 v7.51.0、容器内
+    `/app/VERSION` = v7.51.0；`https://www.xihong.site/api/healthz/ready` = ready / v7.51.0 /
+    database=connected / dashboard=ready；`deploy-logs` 只有**一个**新批次 `20261228_151338`；
+    迁移链头 `current_schema_20261249_collection_run_skipped_targets`，生产
+    `core.collection_config_runs.skipped_targets` 列已存在（jsonb, nullable）；nginx 访问日志
+    **5xx = 0**。
+  - **待验证**：库存域 600s 预算尚未真机复跑。
+  - **上一版 v7.50.0** 已上线并验收，证据见 archive。
