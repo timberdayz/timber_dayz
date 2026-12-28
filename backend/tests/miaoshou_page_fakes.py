@@ -708,6 +708,7 @@ class FakeDownloadPage(FakePage):
         super().__init__(url=url)
         self.handlers: dict[str, Any] = {}
         self.dl_info = FakeDownloadInfo(download)
+        self.download_timeouts: list[int | None] = []
 
     def on(self, event_name: str, handler: Any) -> None:
         self.handlers[event_name] = handler
@@ -717,6 +718,7 @@ class FakeDownloadPage(FakePage):
             self.handlers.pop(event_name, None)
 
     def expect_download(self, *, timeout: int | None = None) -> _FakeExpectDownload:
+        self.download_timeouts.append(timeout)
         return _FakeExpectDownload(self)
 
     def emit_pageerror(self, error: Any) -> None:

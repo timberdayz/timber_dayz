@@ -455,3 +455,95 @@ async def test_trigger_export_clicks_configured_export_button() -> None:
     await component._trigger_export(page)
 
     assert export_button.clicked == 1
+
+
+# ── 2026-12-28：下载等待预算 + 失败时带导出进度 ──────────────────────
+# 取证：任务 f8d8250e 触发导出后妙手后台生成到 60%，组件等满写死的 180s 就
+# 放弃并判失败，而妙手「导出记录」里那条最终是成功的。
+
+
+@pytest.mark.asyncio
+async def test_download_wait_uses_default_configured_timeout() -> None:
+    """默认下载等待预算必须是 600s（不是写死的 180s）。"""
+    component = MiaoshouInventoryExport(_ctx())
+    page = FakeDownloadPage(
+        download=FakeDownload(), url="https://erp.91miaoshou.com/warehouse/checklist"
+    )
+
+    async def _trigger(page):
+        await asyncio.sleep(0)
+
+    component._trigger_export = _trigger
+
+    await component._expect_download_with_pageerror_guard(page)
+
+    assert page.download_timeouts == [600000]
+
+
+@pytest.mark.asyncio
+async def test_download_wait_honours_custom_timeout() -> None:
+    """等待预算必须来自 InventorySelectors，可被配置覆盖。"""
+    selectors = InventorySelectors(download_event_timeout_ms=1234)
+    component = MiaoshouInventoryExport(_ctx(), selectors=selectors)
+    page = FakeDownloadPage(
+        download=FakeDownload(), url="https://erp.91miaoshou.com/warehouse/checklist"
+    )
+
+    async def _trigger(page):
+        await asyncio.sleep(0)
+
+    component._trigger_export = _trigger
+
+    await component._expect_download_with_pageerror_guard(page)
+
+    assert page.download_timeouts == [1234]
+
+
+class _ProgressPage(FakePage):
+    """带「正在导出」弹窗文本的 page 替身（evaluate 返回弹窗文案）。"""
+
+    def __init__(self, dialog_text: str) -> None:
+        super().__init__(url="https://erp.91miaoshou.com/warehouse/checklist")
+        self._dialog_text = dialog_text
+
+    async def evaluate(self, script: str) -> str:  # noqa: ARG002
+        return self._dialog_text
+
+
+@pytest.mark.asyncio
+async def test_download_failure_reason_carries_export_progress() -> None:
+    """下载阶段失败时，reason 必须带上妙手当时的导出进度百分比。"""
+    component = _component([])
+    page = _ProgressPage("正在导出\n60%\n正在导出，为了不占用您宝贵的时间…")
+
+    async def _timeout_download(page):
+        raise RuntimeError("Page.expect_download: Timeout 600000ms exceeded")
+
+    component._expect_download_with_pageerror_guard = _timeout_download
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await component._export_and_save(page)
+
+    message = str(excinfo.value)
+    assert "download_failed" in message
+    assert "stage=download_saved" in message
+    assert "export_progress=60%" in message
+
+
+@pytest.mark.asyncio
+async def test_download_failure_reason_omits_progress_when_unavailable() -> None:
+    """读不到导出进度时不得塞空字段进 reason（保持报错干净）。"""
+    component = _component([])
+    page = FakePage(url="https://erp.91miaoshou.com/warehouse/checklist")
+
+    async def _failed_download(page):
+        raise RuntimeError("export aborted by pageerror: filename='x.js'")
+
+    component._expect_download_with_pageerror_guard = _failed_download
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await component._export_and_save(page)
+
+    message = str(excinfo.value)
+    assert "reason=export aborted by pageerror" in message
+    assert "export_progress=" not in message

@@ -78,6 +78,16 @@ PROGRESS_TEXTS: Final[Tuple[str, ...]] = (
 
 DATA_TYPE_DIR: Final[str] = "inventory"
 
+# ── 导出下载等待预算（2026-12-28 决策）───────────────────────────────
+# 取证（任务 f8d8250e，2026-12-28 13:49）：
+#   组件点下「导出」后妙手在**后台生成文件**，生成完浏览器才 fire download 事件。
+#   这次结果集 1028 条（增量窗口 45 天，接近全量），妙手生成到 60% 时组件等满
+#   180s 主动放弃并判失败；妙手「导出记录」里那条最终状态是**成功**且可下载。
+#   历史全量导出（1113 行）实测耗时 182s，本来就贴着旧 180s 上限。
+# → 预算放宽到 600s，覆盖「窗口变宽 → 结果集接近全量」的慢导出。
+# 注意：改这个值等于改「多久才判失败」，不要为了少等而调小。
+DOWNLOAD_EVENT_TIMEOUT_MS: Final[int] = 600_000
+
 # ── 仓库范围下拉框（jx-select）防护参数 ──────────────────────────────
 # 取证来源（按证据强度排序，2026-10-23 更新）：
 #   1. ⭐ **2026-10-23 人工登录 + CDP 探针实测**（最强证据，直接读真实 DOM）：
@@ -298,6 +308,7 @@ class InventorySelectors:
     close_poll_interval_ms: int = CLOSE_POLL_INTERVAL_MS
     progress_texts: Tuple[str, ...] = PROGRESS_TEXTS
     data_type_dir: str = DATA_TYPE_DIR
+    download_event_timeout_ms: int = DOWNLOAD_EVENT_TIMEOUT_MS
     warehouse_scope_trigger_timeout_ms: int = WAREHOUSE_SCOPE_TRIGGER_TIMEOUT_MS
     warehouse_scope_open_max_attempts: int = WAREHOUSE_SCOPE_OPEN_MAX_ATTEMPTS
     warehouse_scope_retry_backoff_seconds: float = WAREHOUSE_SCOPE_RETRY_BACKOFF_SECONDS

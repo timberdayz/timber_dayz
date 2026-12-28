@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -212,11 +213,44 @@ async def _cancel_pending_tasks(tasks: Any) -> None:
             pass
 
 
-async def _download_triggering_export(page: Any, trigger: Any) -> Any:
-    """在 expect_download 上下文里触发导出，返回下载对象。"""
-    async with page.expect_download(timeout=180000) as dl_info:
+async def _download_triggering_export(page: Any, trigger: Any, *, timeout_ms: int) -> Any:
+    """在 expect_download 上下文里触发导出，返回下载对象。
+
+    ``timeout_ms`` 来自 ``InventorySelectors.download_event_timeout_ms``
+    （默认 600s，2026-12-28 决策）：妙手是**后台生成**，生成完才 fire download，
+    预算必须覆盖「结果集接近全量」的慢导出。
+    """
+    async with page.expect_download(timeout=timeout_ms) as dl_info:
         await trigger(page)
     return await dl_info.value
+
+
+async def _read_export_progress(page: Any) -> str:
+    """读「正在导出」弹窗里的进度（百分比优先），取不到就返回空串、不得抛。
+
+    用途：下载阶段失败时把「妙手生成到哪了」写进结构化 reason，
+    让人一眼分清「妙手还在生成、是我们等太短」和「妙手根本没开始」。
+    """
+    try:
+        text = await page.evaluate(
+            """() => {
+                const nodes = document.querySelectorAll('.jx-dialog, [role="dialog"]');
+                for (const node of nodes) {
+                    const content = (node.innerText || '').trim();
+                    if (content.includes('正在导出')) return content;
+                }
+                return '';
+            }"""
+        )
+    except Exception:
+        return ""
+    if not text:
+        return ""
+    match = re.search(r"(\d{1,3})\s*%", text)
+    if match:
+        return f"{match.group(1)}%"
+    first_line = text.splitlines()[0].strip() if text.splitlines() else ""
+    return first_line[:40]
 
 
 async def _wait_download_or_pageerror(
@@ -460,8 +494,8 @@ class MiaoshouInventoryExport(MiaoshouInventoryIncrementalMixin, ExportComponent
         """Race ``page.expect_download`` against ``pageerror`` event (ID=621 fix).
 
         ID=621 (2026-09-14 19:32:33 UTC, 253s, failed): ``/warehouse/checklist``
-        页面 JS 抛 pageerror 后，``expect_download(timeout=180000)`` 仍干等 180s
-        才超时，浪费 253s。本实现：
+        页面 JS 抛 pageerror 后，``expect_download`` 仍干等满整个预算才超时，
+        浪费 253s。本实现：
 
           1. 注册 pageerror listener，捕获 stack/filename/lineno/colno/name
           2. ``asyncio.create_task`` 启动 expect_download 和 pageerror.wait()
@@ -471,9 +505,11 @@ class MiaoshouInventoryExport(MiaoshouInventoryIncrementalMixin, ExportComponent
           5. download 先到：cancel pageerror task + return download
           6. ``finally`` 清理 pageerror listener（避免重复运行累积）
 
+        等待预算来自 ``self.sel.download_event_timeout_ms``（默认 600s）。
+
         Raises:
             RuntimeError: pageerror fired before download.
-            asyncio.TimeoutError: expect_download timed out (180s).
+            asyncio.TimeoutError: expect_download timed out（预算见上）。
         """
         pageerror_event = asyncio.Event()
         pageerror_payload: list[dict[str, Any]] = []
@@ -487,7 +523,11 @@ class MiaoshouInventoryExport(MiaoshouInventoryIncrementalMixin, ExportComponent
         page.on("pageerror", _on_pageerror)
         try:
             download_task = asyncio.create_task(
-                _download_triggering_export(page, self._trigger_export)
+                _download_triggering_export(
+                    page,
+                    self._trigger_export,
+                    timeout_ms=self.sel.download_event_timeout_ms,
+                )
             )
             pageerror_task = asyncio.create_task(pageerror_event.wait())
             try:
@@ -671,11 +711,17 @@ class MiaoshouInventoryExport(MiaoshouInventoryIncrementalMixin, ExportComponent
             download = await self._expect_download_with_pageerror_guard(page)
             target = await self._wait_download_complete(page, download)
         except Exception as e:
+            # 失败时把「妙手生成到哪了」带进 reason：区分「还在生成、我们等太短」
+            # 与「妙手根本没开始」（2026-12-28 任务 f8d8250e 的教训）。
+            progress = await _read_export_progress(page)
+            reason = str(e)
+            if progress:
+                reason = f"{reason} export_progress={progress}"
             error = await self._stage_error(
                 page,
                 prefix="download_failed",
                 stage=self.STAGE_DOWNLOAD_SAVED,
-                reason=str(e),
+                reason=reason,
                 matched_signal=SIGNAL_EXPORT_DOWNLOAD,
             )
             raise error from e
